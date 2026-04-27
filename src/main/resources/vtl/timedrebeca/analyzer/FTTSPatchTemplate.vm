@@ -6,9 +6,24 @@
 
 	virtual void storeInitialState();
 	virtual long executeRebec(int rebecId);
+	#if ($fileGeneratorProperties.isReduction())
+	bool areActiveActionsSafe(byte* state, int r, int propertySelector);
+	#end
 #end
 
 #macro (timedRebecaFTTSAdditionalBodies $noParam)
+
+#if ($fileGeneratorProperties.isReduction())
+bool TimedModelChecker::areActiveActionsSafe(byte* state, int r, int propertySelector) {
+	static bool safeActions[REBEC_COUNT][$maxMsgIdPlusOne] = {
+#foreach($row in $safeActionsTable)
+		{ #foreach($val in $row)$val#if(!$foreach.last), #end#end }#if(!$foreach.last),#end
+
+#end
+	};
+	return safeActions[r][rebecs[r]->messageQueue[0]];
+}
+#end
 
 void TimedModelChecker::printCounterExampleTransition(TimedBFSState* parent, TimedBFSState* child) {
 
@@ -67,18 +82,18 @@ void TimedModelChecker::storeInitialState() {
 void TimedModelChecker::doTimedModelChecking(string userSelectedPropertyName, string userSelectedPropertyType) {
 
 	storeInitialState();
-	    
+
     #ifdef DEBUG
         out << "Before start state space generation \"while\" loop (The initial state is stored)." << endl;
     #endif
-    
+
     while(!openBorderQueue.empty()) {
 
         TIME_TYPE currentTime = prepareWithNewState();
 	    #ifdef DEBUG
 	        out << "State is unmarshalled and try to find an enabled rebec." << endl;
 	    #endif
-	    
+
 	    int highestPriority = std::numeric_limits<int>::max();
         for (int r = 0; r < REBEC_COUNT; r++) {
 			if (!rebecs[r]->messageQueue[0])
@@ -86,9 +101,44 @@ void TimedModelChecker::doTimedModelChecking(string userSelectedPropertyName, st
             TIME_TYPE execTime = (max(rebecs[r]->getNow(), rebecs[r]->executionTime[0]));
             if (execTime > currentTime) {
                 continue;
-            }        
+            }
             highestPriority = min(rebecs[r]->getPriority(), highestPriority);
 		}
+
+        #ifdef PO
+        // POR: try to execute only one safe enabled rebec (ample set = {r}).
+        bool reductionApplied = false;
+        for (int r = 0; r < REBEC_COUNT && !reductionApplied; r++) {
+            if (!rebecs[r]->messageQueue[0]) continue;
+            if (rebecs[r]->getPriority() != highestPriority) continue;
+            TIME_TYPE execTime = (max(rebecs[r]->getNow(), rebecs[r]->executionTime[0]));
+            if (execTime > currentTime) continue;
+            if (areActiveActionsSafe(NULL, r, 0)) {
+                long nonDetTrans;
+                int numberOfAlternatives = getNumberOfAlternatives(r, execTime);
+                for (int alternativesCounter = 0; alternativesCounter < numberOfAlternatives; alternativesCounter++) {
+                    do {
+                        changeOrder(r, alternativesCounter);
+                        if (rebecs[r]->deadline[0] < currentTime) {
+                            throw DeadlineMissedException("Deadline missed.", rebecs[r]);
+                        }
+                        nonDetTrans = executeRebec(r);
+                        unmarshalRebecs(current.state->rebsIndex, current.state->shiftTimes[current.stateActiveBundleNumber].shift);
+                        #ifdef DEBUG_LEVEL_2
+                            out << "<state>" << endl;
+                            for (int cnt = 0; cnt < REBEC_COUNT; cnt++)
+                                rebecs[cnt]->exportStateInXML(out, "\t");
+                            out << "</state>" << endl;
+                        #endif
+                        currentTime = current.currentTime;
+                    } while (nonDetTrans > 0);
+                }
+                reductionApplied = true;
+            }
+        }
+        if (!reductionApplied) {
+        #endif
+
         for (int r = 0; r < REBEC_COUNT; r++) {
             if (rebecs[r]->getPriority() != highestPriority)
             	continue;
@@ -118,6 +168,10 @@ void TimedModelChecker::doTimedModelChecking(string userSelectedPropertyName, st
 	            } while (nonDetTrans > 0);
             }
         }
+
+        #ifdef PO
+        } // end if (!reductionApplied)
+        #endif
     }
 }
 

@@ -20,6 +20,9 @@
 \#define DEBUG_LEVEL_2
 \#define DEBUG
 #end
+#if($fileGeneratorProperties.isReduction())
+\#define PO
+#end
 
 
 \#if (defined DEBUG || defined EXPORT_STATE_SPACE)

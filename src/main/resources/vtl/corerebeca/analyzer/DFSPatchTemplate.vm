@@ -7,7 +7,7 @@
 	int depth, maxReached;// depth in manual stack
 	string getModelCheckingResultName(int id);
 	bool incDepth();
-	
+
 	std::list<short int> getNextClaimState(short int claim, int propertySelector);
 	boolean isAccepting(short int claim, int propertySelector);
 #end
@@ -227,7 +227,7 @@ void CoreRebecaModelChecker::doDFSModelChecking(string userSelectedPropertyName,
  	while(fairnessCounter < REBEC_COUNT && !rebecs[fairnessCounter]->messageQueue[0]) fairnessCounter++;
 #endif
 #else
-    while(fairnessCounter < REBEC_COUNT && !rebecs[fairnessCounter]->messageQueue[0]) fairnessCounter++;    
+    while(fairnessCounter < REBEC_COUNT && !rebecs[fairnessCounter]->messageQueue[0]) fairnessCounter++;
 #end
      for (r = 0; r < REBEC_COUNT; r++) {	// try to execute all rebecs in the system (interleaving)
  		if (!rebecs[r]->messageQueue[0] && deadlockEnable) continue;	// if disabled continue with next rebec
@@ -248,7 +248,7 @@ void CoreRebecaModelChecker::doDFSModelChecking(string userSelectedPropertyName,
 		    if (r == currentSysPerm[fairnessCounter])
         \#else
 		    if (fairnessCounter == r)
-        #endif SYMM
+        #endif
         #else
             if (fairnessCounter == r)
         #end
@@ -371,7 +371,7 @@ void CoreRebecaModelChecker::doDFSModelChecking(string userSelectedPropertyName,
 				currentSysPerm[undoMark] == r )
             \#else // if not SYMM
 				undoMark == r )
-            #endif SYMM
+            #endif
             #else
                 undoMark == r )
             #end
@@ -476,7 +476,7 @@ void CoreRebecaModelChecker::doDFSModelChecking(string userSelectedPropertyName,
         #if ($fileGeneratorProperties.isReduction())
         #ifdef SYMM
 			updatePermutation(localStack[depth].perm);
-        #endif SYMM
+        #endif
         #end
 
  		goto systemTurn;	// continue with current DFS
@@ -503,7 +503,7 @@ void CoreRebecaModelChecker::doDFSModelChecking(string userSelectedPropertyName,
         #if ($fileGeneratorProperties.isReduction())
         #ifdef SYMM
 		    undoPermutation(localStack[depth].perm);	// no need to restore pRebec, because it is calculated every time needed -> in store()
-        #endif SYMM
+        #endif
         #end
      }
 

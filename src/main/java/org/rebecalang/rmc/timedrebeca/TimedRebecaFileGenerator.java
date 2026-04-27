@@ -179,7 +179,7 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 	protected void createTimedModelChecker() throws IOException {
 
 		super.createAbstractModelChecker();
-		
+
 		VelocityContext context = new VelocityContext();
 
 		List<Definition> definitions = getDefinitionsFromPropertyModel(propertyModel);
@@ -188,10 +188,16 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 		context.put("propertyDefinitions", definitions);
 		context.put("propertyAssertions", assertions);
 
+		org.rebecalang.rmc.PORSafetyAnalyzer.Result porResult =
+				org.rebecalang.rmc.PORSafetyAnalyzer.analyze(rebecaModel);
+		context.put("safeActionsTable", porResult.safeActionsTable);
+		context.put("maxMsgIdPlusOne", porResult.maxMsgId + 1);
+		context.put("fileGeneratorProperties", fileGeneratorProperties);
+
 		List<String> patches = new LinkedList<String>();
 		if (((TimedRebecaFileGeneratorProperties)fileGeneratorProperties).isTTS())
 			patches.add(FilesNames.TTS_PATCH_TEMPLATE);
-		else 
+		else
 			patches.add(FilesNames.FTTS_PATCH_TEMPLATE);
 		context.put("patches", patches);
 		

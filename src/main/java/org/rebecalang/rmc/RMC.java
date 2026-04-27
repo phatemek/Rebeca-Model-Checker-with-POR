@@ -97,6 +97,7 @@ public class RMC {
 			options.addOption(new Option(null, "tts", false, "Using TTS semantics of Rebeca instead of FTTS."));
 			options.addOption(new Option(null, "tracegenerator", false, "Instead of model checking, some traces of the model is generated."));
 			options.addOption(new Option(null, "compactdtg", false, "Using this feature, compact DTG is generated on-the-fly from TTS."));
+			options.addOption(new Option(null, "por", false, "Enable partial order reduction."));
 
 			options.addOption(
 					OptionBuilder.withArgName("file")
@@ -188,6 +189,7 @@ public class RMC {
 				fileGenerationProperties.setExportStateSpaceTargetFile(targetFileName);
 			}
 			fileGenerationProperties.setProgressReport(commandLine.hasOption("progressreport"));
+			fileGenerationProperties.setReduction(commandLine.hasOption("por"));
 			
 			rmc.modelCheckersFilesGenerator.generateFiles(rebecaFile, propertyFile, destination, compilerFeatures, fileGenerationProperties);
 			
