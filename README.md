@@ -50,19 +50,3 @@ g++ -std=c++11 -pthread -O2 <output_dir>/*.cpp -o execute
 ## Test models
 
 Test models are located in `src/main/java/org/rebecalang/rmc/testrebecamodels/`.
-
-### Example: train-queueoverflow
-
-```bash
-# Without POR
-java -jar target/rmc-2.14.jar -s src/main/java/org/rebecalang/rmc/testrebecamodels/train-queueoverflow.txt \
-  -e TIMED_REBECA -v 2.3 -x -o ./out/train-queueoverflow
-g++ -std=c++11 -pthread -O2 ./out/train-queueoverflow/*.cpp -o execute
-./execute -x statespace.xml
-
-# With POR
-java -jar target/rmc-2.14.jar -s src/main/java/org/rebecalang/rmc/testrebecamodels/train-queueoverflow.txt \
-  -e TIMED_REBECA -v 2.3 -x -o ./out/train-queueoverflow-por --por
-g++ -std=c++11 -pthread -O2 ./out/train-queueoverflow-por/*.cpp -o execute
-./execute -x statespace.xml
-```
