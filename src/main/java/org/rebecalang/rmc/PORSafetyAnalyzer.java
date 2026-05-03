@@ -33,10 +33,17 @@ import org.rebecalang.compiler.modelcompiler.corerebeca.objectmodel.WhileStateme
  * Implements Theorem 3 of "Symmetry and partial order reduction techniques
  * in model checking Rebeca": a message server is safe if all its send
  * sub-actions are safe. A send to target queue t is safe iff t has exactly
- * one (instance, msgsrv) sender across the entire model.
+ * one sender instance across the entire model (Lemma 7).
  *
  * Produces a 2-D boolean table safeActions[instanceIndex][msgSrvId] used
  * by the generated C++ areActiveActionsSafe() function.
+ *
+ * Inheritance is handled correctly: for each concrete instance the full
+ * inheritance chain is walked so that msgsrvs declared in abstract base
+ * classes (e.g. reachBridge / youMayPass in an abstract Train) are analysed
+ * under the concrete instance's identity and bindings.  Known-rebec names
+ * are resolved against the full inherited list so that a subclass that
+ * inherits all its knownrebecs from a parent can still resolve targets.
  */
 public class PORSafetyAnalyzer {
 
@@ -83,16 +90,14 @@ public class PORSafetyAnalyzer {
         for (ReactiveClassDeclaration rcd : rcds)
             typeToRcd.put(rcd.getName(), rcd);
 
-        // ── known-rebec slot → name per type ─────────────────────────────────
-        // knownRebecNames[typeName] = ordered list of known-rebec variable names
-        Map<String, List<String>> knownRebecNames = new HashMap<>();
-        for (ReactiveClassDeclaration rcd : rcds) {
-            List<String> names = new ArrayList<>();
-            for (FieldDeclaration fd : rcd.getKnownRebecs())
-                for (VariableDeclarator vd : fd.getVariableDeclarators())
-                    names.add(vd.getVariableName());
-            knownRebecNames.put(rcd.getName(), names);
-        }
+        // ── full inherited known-rebec names per type ─────────────────────────
+        // For each type, collect known-rebec variable names from root to subclass
+        // so that the index into this list matches the binding order in main{}.
+        // This handles subclasses that inherit all their knownrebecs from a parent.
+        Map<String, List<String>> fullKnownRebecNames = new HashMap<>();
+        for (ReactiveClassDeclaration rcd : rcds)
+            fullKnownRebecNames.put(rcd.getName(),
+                    collectAllKnownRebecNames(rcd, typeToRcd));
 
         // ── bindings per instance ─────────────────────────────────────────────
         // instanceBindings[instanceName] = ordered list of bound instance names
@@ -121,54 +126,72 @@ public class PORSafetyAnalyzer {
         }
 
         // ── build senders map ─────────────────────────────────────────────────
-        // sendersOf[targetInstanceIdx] = set of "senderInstanceIdx::msgId" strings
-        // A null entry for a target means it couldn't be resolved (unknown target).
-        // unknownTargetSend[instanceIdx][msgId] = true if any send has unresolvable target.
+        // sendersOf[targetInstanceIdx] = set of sender INSTANCE indices.
+        // Tracks which rebec instances ever send to a given target, across the
+        // full inheritance chain.  Per-instance (not per-(instance,msgsrv)) to
+        // match the paper's "exclusive sender rebec" condition (Lemma 7): a
+        // rebec that sends to itself from two different msgsrvs still counts as
+        // exactly one sender.
+        //
+        // hasUnknownSend[instanceIdx][msgId] = true if any send in that msgsrv
+        // has an unresolvable target.
         int instanceCount = instanceNames.size();
         @SuppressWarnings("unchecked")
-        Set<String>[] sendersOf = new Set[instanceCount];
+        Set<Integer>[] sendersOf = new Set[instanceCount];
         for (int i = 0; i < instanceCount; i++)
             sendersOf[i] = new HashSet<>();
 
-        // hasUnknownSend[i][j] = true if msgsrv j of instance i sends to an unknown target
         boolean[][] hasUnknownSend = new boolean[instanceCount][maxMsgId + 1];
 
         for (String instName : instanceNames) {
             int instIdx = instanceIndex.get(instName);
             String typeName = instanceTypeName.get(instName);
-            ReactiveClassDeclaration rcd = typeToRcd.get(typeName);
-            if (rcd == null) continue;
+            ReactiveClassDeclaration concreteRcd = typeToRcd.get(typeName);
+            if (concreteRcd == null) continue;
 
-            List<String> krNames = knownRebecNames.get(typeName);
+            List<String> fullKrNames = fullKnownRebecNames.get(typeName);
             List<String> bindings = instanceBindings.get(instName);
-            int base = startMsgId.get(typeName);
 
-            List<MsgsrvDeclaration> msgsrvs = rcd.getMsgsrvs();
-            for (int mi = 0; mi < msgsrvs.size(); mi++) {
-                MsgsrvDeclaration msgsrv = msgsrvs.get(mi);
-                int msgId = base + mi;
+            // Walk the full inheritance chain (concrete class first, then ancestors).
+            ReactiveClassDeclaration ancestor = concreteRcd;
+            while (ancestor != null) {
+                int base = startMsgId.get(ancestor.getName());
+                List<MsgsrvDeclaration> msgsrvs = ancestor.getMsgsrvs();
+                for (int mi = 0; mi < msgsrvs.size(); mi++) {
+                    MsgsrvDeclaration msgsrv = msgsrvs.get(mi);
+                    int msgId = base + mi;
 
-                // Collect all send DotPrimary nodes in this msgsrv body
-                List<DotPrimary> sends = new ArrayList<>();
-                if (msgsrv.getBlock() != null)
-                    collectSends(msgsrv.getBlock(), sends);
+                    List<DotPrimary> sends = new ArrayList<>();
+                    if (msgsrv.getBlock() != null)
+                        collectSends(msgsrv.getBlock(), sends);
 
-                for (DotPrimary send : sends) {
-                    Expression left = send.getLeft();
-                    String targetName = resolveTarget(left, instName, krNames, bindings);
+                    for (DotPrimary send : sends) {
+                        Expression left = send.getLeft();
+                        String targetName = resolveTarget(left, instName, fullKrNames, bindings);
 
-                    if (targetName == null) {
-                        // Unknown target → this msgsrv is unsafe
-                        hasUnknownSend[instIdx][msgId] = true;
-                    } else {
-                        Integer targetIdx = instanceIndex.get(targetName);
-                        if (targetIdx == null) {
+                        if (targetName == null) {
+                            // Target is statically unresolvable (e.g. sender keyword, cast
+                            // expression) — we can't pin it to one instance, so conservatively
+                            // record this instance as a potential sender to every target.
+                            // This prevents other msgsrvs from being incorrectly marked safe
+                            // because the unknown-target send was invisible to sendersOf.
                             hasUnknownSend[instIdx][msgId] = true;
+                            for (int i = 0; i < instanceCount; i++)
+                                sendersOf[i].add(instIdx);
                         } else {
-                            sendersOf[targetIdx].add(instIdx + "::" + msgId);
+                            Integer targetIdx = instanceIndex.get(targetName);
+                            if (targetIdx == null) {
+                                hasUnknownSend[instIdx][msgId] = true;
+                                for (int i = 0; i < instanceCount; i++)
+                                    sendersOf[i].add(instIdx);
+                            } else {
+                                sendersOf[targetIdx].add(instIdx);
+                            }
                         }
                     }
                 }
+                ancestor = ancestor.getExtends() != null
+                        ? typeToRcd.get(ancestor.getExtends().getTypeName()) : null;
             }
         }
 
@@ -183,38 +206,44 @@ public class PORSafetyAnalyzer {
         for (String instName : instanceNames) {
             int instIdx = instanceIndex.get(instName);
             String typeName = instanceTypeName.get(instName);
-            ReactiveClassDeclaration rcd = typeToRcd.get(typeName);
-            if (rcd == null) continue;
+            ReactiveClassDeclaration concreteRcd = typeToRcd.get(typeName);
+            if (concreteRcd == null) continue;
 
-            List<String> krNames = knownRebecNames.get(typeName);
+            List<String> fullKrNames = fullKnownRebecNames.get(typeName);
             List<String> bindings = instanceBindings.get(instName);
-            int base = startMsgId.get(typeName);
 
-            List<MsgsrvDeclaration> msgsrvs = rcd.getMsgsrvs();
-            for (int mi = 0; mi < msgsrvs.size(); mi++) {
-                MsgsrvDeclaration msgsrv = msgsrvs.get(mi);
-                int msgId = base + mi;
+            // Walk the full inheritance chain.
+            ReactiveClassDeclaration ancestor = concreteRcd;
+            while (ancestor != null) {
+                int base = startMsgId.get(ancestor.getName());
+                List<MsgsrvDeclaration> msgsrvs = ancestor.getMsgsrvs();
+                for (int mi = 0; mi < msgsrvs.size(); mi++) {
+                    MsgsrvDeclaration msgsrv = msgsrvs.get(mi);
+                    int msgId = base + mi;
 
-                if (hasUnknownSend[instIdx][msgId]) {
-                    safe[instIdx][msgId] = false;
-                    continue;
+                    if (hasUnknownSend[instIdx][msgId]) {
+                        safe[instIdx][msgId] = false;
+                        continue;
+                    }
+
+                    // Check all sends: each target must have exactly one sender instance.
+                    List<DotPrimary> sends = new ArrayList<>();
+                    if (msgsrv.getBlock() != null)
+                        collectSends(msgsrv.getBlock(), sends);
+
+                    boolean allSafe = true;
+                    for (DotPrimary send : sends) {
+                        Expression left = send.getLeft();
+                        String targetName = resolveTarget(left, instName, fullKrNames, bindings);
+                        if (targetName == null) { allSafe = false; break; }
+                        Integer targetIdx = instanceIndex.get(targetName);
+                        if (targetIdx == null) { allSafe = false; break; }
+                        if (sendersOf[targetIdx].size() != 1) { allSafe = false; break; }
+                    }
+                    safe[instIdx][msgId] = allSafe;
                 }
-
-                // Check all sends: each target must have exactly one sender
-                List<DotPrimary> sends = new ArrayList<>();
-                if (msgsrv.getBlock() != null)
-                    collectSends(msgsrv.getBlock(), sends);
-
-                boolean allSafe = true;
-                for (DotPrimary send : sends) {
-                    Expression left = send.getLeft();
-                    String targetName = resolveTarget(left, instName, krNames, bindings);
-                    if (targetName == null) { allSafe = false; break; }
-                    Integer targetIdx = instanceIndex.get(targetName);
-                    if (targetIdx == null) { allSafe = false; break; }
-                    if (sendersOf[targetIdx].size() != 1) { allSafe = false; break; }
-                }
-                safe[instIdx][msgId] = allSafe;
+                ancestor = ancestor.getExtends() != null
+                        ? typeToRcd.get(ancestor.getExtends().getTypeName()) : null;
             }
         }
 
@@ -233,6 +262,29 @@ public class PORSafetyAnalyzer {
     // ── helpers ───────────────────────────────────────────────────────────────
 
     /**
+     * Collect all known-rebec variable names for a type in inheritance order
+     * (root ancestor first, concrete class last).  This ordering matches the
+     * binding order in main{} so that slot indices align with instance bindings.
+     */
+    private static List<String> collectAllKnownRebecNames(ReactiveClassDeclaration rcd,
+            Map<String, ReactiveClassDeclaration> typeToRcd) {
+        // Build the chain from root to concrete class.
+        List<ReactiveClassDeclaration> chain = new ArrayList<>();
+        ReactiveClassDeclaration current = rcd;
+        while (current != null) {
+            chain.add(0, current); // prepend so root is first
+            current = current.getExtends() != null
+                    ? typeToRcd.get(current.getExtends().getTypeName()) : null;
+        }
+        List<String> names = new ArrayList<>();
+        for (ReactiveClassDeclaration ancestor : chain)
+            for (FieldDeclaration fd : ancestor.getKnownRebecs())
+                for (VariableDeclarator vd : fd.getVariableDeclarators())
+                    names.add(vd.getVariableName());
+        return names;
+    }
+
+    /**
      * Resolve the target instance name of a send's left expression.
      * Returns null if the target cannot be statically determined.
      */
@@ -247,7 +299,7 @@ public class PORSafetyAnalyzer {
         if ("sender".equals(name))
             return null; // dynamically determined — unknown
 
-        // Check known-rebec names
+        // Check known-rebec names (full inherited list)
         int slot = krNames.indexOf(name);
         if (slot >= 0 && bindings != null && slot < bindings.size())
             return bindings.get(slot); // may be null if binding was unresolvable

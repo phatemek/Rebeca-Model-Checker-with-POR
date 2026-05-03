@@ -9,8 +9,9 @@ abstract reactiveclass Train(3) {
 		boolean isReached = ?(true, false);
 		if (isReached) {
 			bc.arrive(id);
+		} else {
+			self.reachBridge();
 		}
-		self.reachBridge();
 	}
 	msgsrv youMayPass() {
 		self.passed();
@@ -25,6 +26,7 @@ reactiveclass NormalTrain extends Train(3) {
 	}
 	msgsrv passed() {
 		bc.leave();
+		self.reachBridge();
 	}
 }
 
@@ -38,10 +40,11 @@ reactiveclass HazardousCargoTrain extends Train(3) {
 	}
 	msgsrv considerSafetyDistance() {
 		bc.leave();
+		self.reachBridge();
 	}
 }
 
-reactiveclass SafetyBridgeController(10) {
+reactiveclass SafetyBridgeController(2) {
 	statevars {
 		int trainsOnTheBridge;
 	}
@@ -65,6 +68,4 @@ main {
 	SafetyBridgeController controller():();
 	NormalTrain train1(controller):((byte)1);
 	NormalTrain train2(controller):((byte)2);
-	HazardousCargoTrain train4(controller):((byte)4);
-	HazardousCargoTrain train5(controller):((byte)5);
 }
