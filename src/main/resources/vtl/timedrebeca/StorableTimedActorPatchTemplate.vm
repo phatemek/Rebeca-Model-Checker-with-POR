@@ -38,10 +38,16 @@
 	using AbstractActor::marshalActor;
 	using AbstractActor::unmarshalActor;
 	public:
-	
+	using AbstractActor::storeLocalState;
+
 	    TimedRebecStateIndexType marshalActor(TIME_TYPE& shiftTime);
 	    void unmarshalActor(TimedRebecStateIndexType state, TIME_TYPE shiftTime);
 		TimedRebecStateIndexType storeLocalState(long stateNum, TIME_TYPE& shiftTime);
+		#ifdef SYMM
+		void marshalRebecVarsToArray(byte* array, byte* perm);
+		TimedRebecStateIndexType marshalRebecVars(byte* perm, TIME_TYPE& shiftTime);
+		TimedRebecStateIndexType storeLocalState(long stateNum, TIME_TYPE& shiftTime, AbstractTimedActor* src);
+		#[[#endif]]#
 		
 		
 	protected:
@@ -139,5 +145,108 @@
 	    retValue.bundleIndex = cnt;
 	    return retValue;
 	}
-		
+
+	#ifdef SYMM
+	void AbstractTimedActor::marshalRebecVarsToArray(byte* array, byte* perm) {
+	    int i, j, marshalIndex = 0;
+	    for (i = (shift ? 1 : 0); i < maxQueueLength; i++)
+	        array[marshalIndex++] = messageQueue[i];
+	    if (shift) array[marshalIndex++] = 0;
+
+	    for (i = (shift ? 1 : 0); i < maxQueueLength; i++)
+	        array[marshalIndex++] = (messageQueue[i] ? perm[(unsigned char)senderQueue[i]] : (byte)0);
+	    if (shift) array[marshalIndex++] = 0;
+
+	    if (maxParamLength != 0) {
+	        for (i = (shift ? 1 : 0); i < maxQueueLength; i++) {
+	            marshalParamsWithPerm(&array[marshalIndex], paramQueue[i],
+	                                  (messageQueue[i] ? messageQueue[i] : (byte)0), perm);
+	            marshalIndex += maxParamLength;
+	        }
+	        if (shift) {
+	            memset(&array[marshalIndex], 0, maxParamLength);
+	            marshalIndex += maxParamLength;
+	        }
+	    }
+	    #ifdef NO_ATOMIC_EXECUTION
+	        memcpy(&array[marshalIndex], &__pc, 4);
+	        marshalIndex += 4;
+	    #[[#endif]]#
+	    marshalVariablesToArrayWithPerm(&array[marshalIndex], perm);
+	}
+
+	TimedRebecStateIndexType AbstractTimedActor::marshalRebecVars(byte* perm, TIME_TYPE& shiftTime) {
+	    byte currentValues[stateSize];
+	    #ifndef __LP64__
+	        memset(currentValues, 0, stateSize);
+	    #[[#endif]]#
+	    marshalRebecVarsToArray(currentValues, perm);
+	    long stateNo = AbstractActor::storeLocalState(currentValues);
+	    return storeLocalState(stateNo, shiftTime);
+	}
+
+	// Stores the timed bundle for stateNum in *this* actor's time table, but reads
+	// all time fields (now, executionTime, deadline, queue, shift) from src.
+	// Used during symmetry canonicalization when physical rebec src maps to canonical
+	// position this, so we need src's time data stored in this's hash table.
+	TimedRebecStateIndexType AbstractTimedActor::storeLocalState(long stateNum, TIME_TYPE& shiftTime, AbstractTimedActor* src) {
+	    int cnt = 0;
+	    vector<TimeFrame> **hashtableTimeExtension = getHashtableTimeExtension();
+	    if (!hashtableTimeExtension[stateNum]) {
+	        hashtableTimeExtension[stateNum] = new vector<TimeFrame>();
+	    }
+	    // Empty queue: any shift is a valid match; use the first stored frame.
+	    if (!src->messageQueue[0] && !hashtableTimeExtension[stateNum]->empty()) {
+	        TimedRebecStateIndexType retValue;
+	        shiftTime = src->_ref_now - (*(hashtableTimeExtension[stateNum]->begin())).now;
+	        retValue.tableIndex = stateNum;
+	        retValue.bundleIndex = 0;
+	        return retValue;
+	    }
+	    for (vector<TimeFrame>::iterator it = hashtableTimeExtension[stateNum]->begin();
+	            it != hashtableTimeExtension[stateNum]->end(); it++, cnt++) {
+	        TIME_TYPE diff = src->_ref_now - (*it).now;
+	        bool mismatch = false;
+	        #ifdef TTS
+	            if (src->__res != 0)
+	                mismatch = (diff != (src->__res - (*it).res));
+	        #[[#endif]]#
+	        for (int cnt2 = src->shift; cnt2 < maxQueueLength && !mismatch && src->messageQueue[cnt2]; cnt2++) {
+	            if ((diff != src->executionTime[cnt2] - (*it).executionTime[cnt2 - src->shift]) ||
+	                ((diff != src->deadline[cnt2] - (*it).deadline[cnt2 - src->shift]) && src->deadline[cnt2] != MAX_TIME)) {
+	                mismatch = true;
+	                break;
+	            }
+	        }
+	        if (!mismatch) {
+	            TimedRebecStateIndexType retValue;
+	            shiftTime = diff;
+	            retValue.tableIndex = stateNum;
+	            retValue.bundleIndex = cnt;
+	            return retValue;
+	        }
+	    }
+	    timeBundleCount++;
+	    TimeFrame newFrame;
+	    newFrame.executionTime = new TIME_TYPE[maxQueueLength];
+	    newFrame.deadline = new TIME_TYPE[maxQueueLength];
+	    memcpy(newFrame.executionTime, &src->executionTime[src->shift], (maxQueueLength - src->shift) * sizeof(TIME_TYPE));
+	    memcpy(newFrame.deadline,      &src->deadline[src->shift],      (maxQueueLength - src->shift) * sizeof(TIME_TYPE));
+	    if (src->shift) {
+	        newFrame.executionTime[maxQueueLength - 1] = 0;
+	        newFrame.deadline[maxQueueLength - 1] = MAX_TIME;
+	    }
+	    newFrame.now = src->_ref_now;
+	    #ifdef TTS
+	        newFrame.res = src->__res;
+	    #[[#endif]]#
+	    hashtableTimeExtension[stateNum]->push_back(newFrame);
+	    TimedRebecStateIndexType retValue;
+	    shiftTime = 0;
+	    retValue.tableIndex = stateNum;
+	    retValue.bundleIndex = cnt;
+	    return retValue;
+	}
+	#[[#endif]]# // SYMM
+
 #end

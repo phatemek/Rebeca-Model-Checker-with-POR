@@ -47,7 +47,6 @@ public:
     virtual void marshalActorToArray(byte* array);
     void marshalVariablesToArray(byte * array);
 
-
     virtual void unmarshalActorFromArray(byte* array);
     void unmarshalVariablesFromArray(byte * array);
 
@@ -80,6 +79,12 @@ public:
     #end
 
 	#applyPatch($patches 'AdditionalSignatures' '')
+
+    #ifdef SYMM
+    virtual void marshalVariablesToArrayWithPerm(byte* array, byte* perm);
+    virtual void marshalParamsWithPerm(byte* output, byte* params, byte msgType, byte* perm);
+    #[[#endif]]#
+
 protected:
     #foreach ($method in $reactiveClassDeclaration.getSynchMethods())
     	$TypesAnalysisUtilities.getInstance().getCPPTypeName($method.getReturnType()) _synchmethod_${method.getName()}(

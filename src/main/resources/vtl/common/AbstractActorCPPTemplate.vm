@@ -126,6 +126,15 @@ void AbstractActor::preMessageExecutionInitialization() {
 
 #applyPatch($patches 'AdditionalBodies' '')
 
+#ifdef SYMM
+void AbstractActor::marshalVariablesToArrayWithPerm(byte* array, byte* perm) {
+    marshalVariablesToArray(array);
+}
+void AbstractActor::marshalParamsWithPerm(byte* output, byte* params, byte msgType, byte* perm) {
+    if (maxParamLength > 0) memcpy(output, params, maxParamLength);
+}
+#[[#endif]]#
+
 void AbstractActor::exportQueueContentInXML(ostream &out, string tab) {
 	out << tab << "<queue>" << endl;
     for (int cnt = (shift ? 1 : 0); cnt < maxQueueLength && messageQueue[cnt] != 0; cnt++) {

@@ -23,11 +23,14 @@
 	    long marshalActor();
 	    void unmarshalActor(long stateId);
 	    long storeLocalState(byte* currentValues);
-	    
+
 	    virtual long consumedMemory();
-	
+
 	    unsigned int hashCode (byte *v);
-	
+
+	    byte* getLocalStateBytes(long stateId) { return getTable()[stateId]; }
+	    int getStateSize() { return stateSize; }
+
 	protected:
 	    int hashmapSize;
 	    int stateSize;

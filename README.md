@@ -1,6 +1,6 @@
 # org.rebecalang.rmc
 
-Rebeca Model Checker (RMC) with Partial Order Reduction (POR) for Timed Rebeca models.
+Rebeca Model Checker (RMC) with Partial Order Reduction (POR) and Symmetry Reduction for Timed Rebeca models.
 
 ## Build
 
@@ -33,6 +33,30 @@ java -jar target/rmc-2.14.jar \
   -x \
   -o <output_dir> \
   --por
+```
+
+To enable **Symmetry Reduction**, add `--symm`:
+
+```bash
+java -jar target/rmc-2.14.jar \
+  -s <model.rebeca> \
+  -e TIMED_REBECA \
+  -v 2.3 \
+  -x \
+  -o <output_dir> \
+  --symm
+```
+
+To enable **both POR and Symmetry Reduction** together:
+
+```bash
+java -jar target/rmc-2.14.jar \
+  -s <model.rebeca> \
+  -e TIMED_REBECA \
+  -v 2.3 \
+  -x \
+  -o <output_dir> \
+  --por --symm
 ```
 
 ### Step 2 — Compile the generated C++

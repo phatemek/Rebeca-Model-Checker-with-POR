@@ -173,7 +173,16 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 				FilesNames.ABSTRACT_TIMED_REBECA_ANALYZER_OUTPUT_HEADER,
 				FilesNames.ABSTRACT_TIMED_REBECA_ANALYZER_CPP_TEMPLATE,
 				FilesNames.ABSTRACT_TIMED_REBECA_ANALYZER_OUTPUT_CPP
-				);		
+				);
+	}
+
+	@Override
+	protected void addSymmetryContext(VelocityContext context) {
+		org.rebecalang.rmc.SymmetryAnalyzer.Result symmResult =
+				org.rebecalang.rmc.SymmetryAnalyzer.analyze(rebecaModel);
+		context.put("symmTypeIds", symmResult.typeIds);
+		context.put("symmKRTable", symmResult.krTable);
+		context.put("symmKRSize", symmResult.krSize);
 	}
 
 	protected void createTimedModelChecker() throws IOException {
@@ -193,6 +202,13 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 		context.put("safeActionsTable", porResult.safeActionsTable);
 		context.put("maxMsgIdPlusOne", porResult.maxMsgId + 1);
 		context.put("fileGeneratorProperties", fileGeneratorProperties);
+
+		org.rebecalang.rmc.SymmetryAnalyzer.Result symmResult =
+				org.rebecalang.rmc.SymmetryAnalyzer.analyze(rebecaModel);
+		context.put("symmTypeIds", symmResult.typeIds);
+		context.put("symmKRTable", symmResult.krTable);
+		context.put("symmKRSize", symmResult.krSize);
+		context.put("symmMaxKnown", symmResult.maxKnown);
 
 		List<String> patches = new LinkedList<String>();
 		if (((TimedRebecaFileGeneratorProperties)fileGeneratorProperties).isTTS())

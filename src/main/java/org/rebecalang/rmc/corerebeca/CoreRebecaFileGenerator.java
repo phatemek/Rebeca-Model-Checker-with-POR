@@ -516,16 +516,22 @@ public class CoreRebecaFileGenerator extends AbstractFileGenerator {
 
 		}
 
+		addSymmetryContext(context);
+
 		if(fileGeneratorProperties.isSafeMode())
 			statementTranslatorContainer.TurnOffSafeMode();
-		
+
 		mergeTemplat(context, headerTemplate, headerOutput);
 
 		mergeTemplat(context, cppTemplate, cppOutput);
 
 		if(fileGeneratorProperties.isSafeMode())
 			statementTranslatorContainer.TurnOnSafeMode();
-	}	
+	}
+
+	/** Hook for subclasses to inject extra entries into the analyzer Velocity context. */
+	protected void addSymmetryContext(VelocityContext context) {
+	}
 
 	protected void createCoreRebecaModelChecker(List<Pair<String, Graph>> propertyGraphs) throws IOException {
 

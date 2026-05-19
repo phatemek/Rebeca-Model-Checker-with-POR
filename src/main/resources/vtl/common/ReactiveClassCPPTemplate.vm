@@ -373,6 +373,103 @@ long ${reactiveClassName}Actor::methodSelectorAndExecutor() {
 
 #applyPatch($patches 'AdditionalBodies' '')
 
+#ifdef SYMM
+#*
+ * Build the set of reactive-class type names for use in the two perm methods below.
+ * $allRCNames is a List<String> of all reactive class names in the model.
+*#
+#set($allRCNames = [])
+#foreach($_cd in $allClassDeclarations)
+  #set($dummy = $allRCNames.add($_cd.getName()))
+#end
+
+void ${reactiveClassName}Actor::marshalVariablesToArrayWithPerm(byte* array, byte* perm) {
+    int _mi = 0;
+    #set($boolCounter = 0)
+    #set($boolCode = "")
+    #foreach($variableDec in $TypesAnalysisUtilities.convertToFormalParameterDeclaration($reactiveClassDeclaration.getStatevars()))
+      #set($_name = "_ref_" + $variableDec.getName())
+      #set($_type = $variableDec.getType())
+      #set($_isRC = $allRCNames.contains($_type.getTypeName()))
+      #set($_isBool = ($_type == $typeSystem.BOOLEAN_TYPE))
+      #if($_isBool)
+        #if($boolCounter == 0)
+          #set($boolCode = $boolCode + "array[_mi] = 0;$newline")
+        #end
+        #set($boolCode = $boolCode + "array[_mi] |= ($_name ? 0xFF : 0x00) & AbstractActor::coeff[$boolCounter];$newline")
+        #set($boolCounter = $boolCounter + 1)
+        #if($boolCounter == 8)
+          #set($boolCode = $boolCode + "_mi++;$newline")
+          #set($boolCounter = 0)
+        #end
+      #elseif($_isRC)
+        { ${_type.getTypeName()}Actor* _ptr = $_name;
+          if (_ptr != null) {
+              for (int _ri = 0; _ri < REBEC_COUNT; _ri++) {
+                  if (rebecs[_ri] == _ptr) {
+                      AbstractActor* _pp = rebecs[(unsigned char)perm[_ri]];
+                      memcpy(&array[_mi], &_pp, sizeof(void*));
+                      break;
+                  }
+              }
+          } else {
+              memset(&array[_mi], 0, sizeof(void*));
+          }
+        }
+        _mi += sizeof(void*);
+      #else
+        memcpy(&array[_mi], &$_name, $TypesAnalysisUtilities.getInstance().getTypeSizeLabel($_type));
+        _mi += $TypesAnalysisUtilities.getInstance().getTypeSizeLabel($_type);
+      #end
+    #end
+    #if($boolCounter > 0)
+      #set($boolCode = $boolCode + "_mi++;$newline")
+    #end
+    #evaluate($boolCode)
+    #if($parentName)
+      ${parentName}::marshalVariablesToArrayWithPerm(&array[_mi], perm);
+    #end
+}
+
+void ${reactiveClassName}Actor::marshalParamsWithPerm(byte* output, byte* params, byte msgType, byte* perm) {
+    if (maxParamLength > 0) memcpy(output, params, maxParamLength);
+    switch (msgType) {
+    #foreach($methodDeclaration in $reactiveClassDeclaration.getMsgsrvs())
+    case $methodDeclaration.getName().toUpperCase(): {
+        #set($_offset = 0)
+        #foreach($paramDec in $methodDeclaration.getFormalParameters())
+          #set($_type = $paramDec.getType())
+          #set($_isRC = $allRCNames.contains($_type.getTypeName()))
+          #set($_isBool = ($_type == $typeSystem.BOOLEAN_TYPE))
+          #if($_isRC)
+            { AbstractActor* _ptr; memcpy(&_ptr, &output[$_offset], sizeof(void*));
+              if (_ptr != null) {
+                  for (int _ri = 0; _ri < REBEC_COUNT; _ri++) {
+                      if (rebecs[_ri] == _ptr) {
+                          AbstractActor* _pp = rebecs[(unsigned char)perm[_ri]];
+                          memcpy(&output[$_offset], &_pp, sizeof(void*));
+                          break;
+                      }
+                  }
+              }
+            }
+            #set($_offset = $_offset + 8)
+          #elseif(!$_isBool)
+            #set($_sz = $TypesAnalysisUtilities.getInstance().getTypeSize($_type))
+            #set($_offset = $_offset + $_sz)
+          #end
+        #end
+        break;
+    }
+    #end
+    default: break;
+    }
+    #if($parentName)
+    ${parentName}::marshalParamsWithPerm(output, params, msgType, perm);
+    #end
+}
+#[[#endif]]# // SYMM
+
 #foreach ($methodDeclaration in $reactiveClassDeclaration.getMsgsrvs())
 	#if (!$methodDeclaration.isAbstract())      
 	\#define _RETURN_ goto _RETURN_POINT_$methodDeclaration.getName().toUpperCase()
