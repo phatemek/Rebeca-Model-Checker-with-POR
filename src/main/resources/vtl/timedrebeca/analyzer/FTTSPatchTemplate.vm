@@ -8,6 +8,7 @@
 	virtual long executeRebec(int rebecId);
 	#if ($fileGeneratorProperties.isReduction())
 	bool areActiveActionsSafe(byte* state, int r, int propertySelector);
+	byte _porResult;
 	#end
 #end
 
@@ -115,6 +116,7 @@ void TimedModelChecker::doTimedModelChecking(string userSelectedPropertyName, st
             if (execTime > currentTime) continue;
             if (areActiveActionsSafe(NULL, r, 0)) {
                 long nonDetTrans;
+                bool provisoSatisfied = true;
                 int numberOfAlternatives = getNumberOfAlternatives(r, execTime);
                 for (int alternativesCounter = 0; alternativesCounter < numberOfAlternatives; alternativesCounter++) {
                     do {
@@ -131,9 +133,14 @@ void TimedModelChecker::doTimedModelChecking(string userSelectedPropertyName, st
                             out << "</state>" << endl;
                         #endif
                         currentTime = current.currentTime;
+                        // BFS proviso: if the safe action leads to an already-visited
+                        // state it closes a cycle — ignored actions may never fire.
+                        // Fall back to full expansion so all enabled rebecs are explored.
+                        if (!(_porResult & NEW_STATE))
+                            provisoSatisfied = false;
                     } while (nonDetTrans > 0);
                 }
-                reductionApplied = true;
+                reductionApplied = provisoSatisfied;
             }
         }
         if (!reductionApplied) {
@@ -219,6 +226,9 @@ long TimedModelChecker::executeRebec(int rebecId) {
         	rebecs[r2]->setNow(nextRebecTime);
     }
     OpenBorderNode newState = storeRecentlyCreatedState(result, shift, current.state, current.stateActiveBundleNumber, rebecId);
+    #if ($fileGeneratorProperties.isReduction())
+    _porResult = result;
+    #end
     try {
 	#foreach($assertion in $propertyAssertions)
 		_propAssert_$assertion.getName() ();

@@ -5,6 +5,7 @@ import org.rebecalang.compiler.utils.CoreVersion;
 public class FileGeneratorProperties {
 	protected boolean safeMode;
 	protected boolean reduction;
+	protected boolean ariaReduction;
 	protected boolean symmetry;
 	
 	protected String exportStateSpaceTargetFile;
@@ -26,10 +27,17 @@ public class FileGeneratorProperties {
 	}
 	
 	public boolean isReduction() {
-		return reduction;
+		return reduction || ariaReduction;
 	}
 	public void setReduction(boolean reduction) {
 		this.reduction = reduction;
+	}
+
+	public boolean isAriaReduction() {
+		return ariaReduction;
+	}
+	public void setAriaReduction(boolean ariaReduction) {
+		this.ariaReduction = ariaReduction;
 	}
 
 	public boolean isSymmetry() {

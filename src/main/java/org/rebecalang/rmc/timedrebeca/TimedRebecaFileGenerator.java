@@ -198,7 +198,9 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 		context.put("propertyAssertions", assertions);
 
 		org.rebecalang.rmc.PORSafetyAnalyzer.Result porResult =
-				org.rebecalang.rmc.PORSafetyAnalyzer.analyze(rebecaModel);
+				fileGeneratorProperties.isAriaReduction()
+						? org.rebecalang.rmc.ERDGSafetyAnalyzer.analyze(rebecaModel)
+						: org.rebecalang.rmc.PORSafetyAnalyzer.analyze(rebecaModel);
 		context.put("safeActionsTable", porResult.safeActionsTable);
 		context.put("maxMsgIdPlusOne", porResult.maxMsgId + 1);
 		context.put("fileGeneratorProperties", fileGeneratorProperties);

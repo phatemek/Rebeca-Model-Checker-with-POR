@@ -98,6 +98,7 @@ public class RMC {
 			options.addOption(new Option(null, "tracegenerator", false, "Instead of model checking, some traces of the model is generated."));
 			options.addOption(new Option(null, "compactdtg", false, "Using this feature, compact DTG is generated on-the-fly from TTS."));
 			options.addOption(new Option(null, "por", false, "Enable partial order reduction."));
+			options.addOption(new Option(null, "aria", false, "Enable ERDG-based partial order reduction (Aria's method)."));
 			options.addOption(new Option(null, "symm", false, "Enable symmetry reduction."));
 
 			options.addOption(
@@ -191,6 +192,7 @@ public class RMC {
 			}
 			fileGenerationProperties.setProgressReport(commandLine.hasOption("progressreport"));
 			fileGenerationProperties.setReduction(commandLine.hasOption("por"));
+			fileGenerationProperties.setAriaReduction(commandLine.hasOption("aria"));
 			fileGenerationProperties.setSymmetry(commandLine.hasOption("symm"));
 			
 			rmc.modelCheckersFilesGenerator.generateFiles(rebecaFile, propertyFile, destination, compilerFeatures, fileGenerationProperties);
