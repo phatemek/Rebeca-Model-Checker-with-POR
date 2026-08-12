@@ -204,8 +204,20 @@ void ${reactiveClassName}Actor::marshalActorToArray(byte* array) {
         array[marshalIndex++] = 0;
     }
     
+#if ($fileGeneratorProperties && $fileGeneratorProperties.isAriaReduction())
+#set($_siSet = $fileGeneratorProperties.getSenderIndepMsgsrvNames().get($reactiveClassName))
+#end
 	for (i = (shift ? 1 : 0); i < maxQueueLength; i++) {
+#if ($fileGeneratorProperties && $fileGeneratorProperties.isAriaReduction() && $_siSet && !$_siSet.isEmpty())
+        switch ((unsigned char)messageQueue[i]) {
+    #foreach($_siName in $_siSet)
+            case $_siName.toUpperCase(): array[marshalIndex++] = 0; break;
+    #end
+            default: array[marshalIndex++] = senderQueue[i]; break;
+        }
+#else
         array[marshalIndex++] = senderQueue[i];
+#end
     }
 
     if (shift) {

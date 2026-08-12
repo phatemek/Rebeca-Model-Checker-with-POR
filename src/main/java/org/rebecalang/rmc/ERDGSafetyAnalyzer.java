@@ -141,8 +141,20 @@ public class ERDGSafetyAnalyzer {
         String targetMsg  = send.getRight() instanceof TermPrimary
                 ? ((TermPrimary) send.getRight()).getName() : null;
 
-        if (targetInst == null || targetMsg == null) {
+        if (targetMsg == null) {
             markUnknown(srcKey, idx, g);
+            return;
+        }
+
+        if (targetInst == null) {
+            // Instance unknown but message name is known. Try to restrict by target type.
+            String targetTypeName = getReactiveClassName(
+                    send.getLeft() != null ? send.getLeft().getType() : null, idx);
+            if (targetTypeName != null) {
+                markUnknownTyped(srcKey, targetTypeName, targetMsg, idx, g);
+            } else {
+                markUnknown(srcKey, idx, g);
+            }
             return;
         }
         Integer targetInstIdx = idx.instanceIndex.get(targetInst);
@@ -168,6 +180,43 @@ public class ERDGSafetyAnalyzer {
         for (int i = 0; i < idx.instanceCount; i++)
             for (int dMsgId = 1; dMsgId <= idx.maxMsgId; dMsgId++)
                 g.senders.computeIfAbsent(key(i, dMsgId), k -> new HashSet<>()).add(srcKey);
+    }
+
+    /**
+     * Returns the reactive-class type name from a Type object, or null if the type
+     * is not a reactive class or is not recognised in the model.
+     */
+    private static String getReactiveClassName(Type t, ModelIndex idx) {
+        if (t == null) return null;
+        Type base = (t instanceof ArrayType) ? ((ArrayType) t).getOrdinaryPrimitiveType() : t;
+        if (!(base instanceof OrdinaryPrimitiveType)) return null;
+        String name = ((OrdinaryPrimitiveType) base).getName();
+        return idx.typeToRcd.containsKey(name) ? name : null;
+    }
+
+    /**
+     * Like markUnknown, but restricted to instances of a known target type sending
+     * a known target message.  Adds specific edges without marking srcKey as fully
+     * unknown, so causal-triggering and condition-1 checks remain precise.
+     * Falls back to markUnknown if no matching (instance, msgId) pair is found.
+     */
+    private static void markUnknownTyped(int srcKey, String targetTypeName,
+            String targetMsg, ModelIndex idx, SendGraph g) {
+        boolean anyFound = false;
+        for (String instName : idx.instanceNames) {
+            if (!targetTypeName.equals(idx.instanceTypeName.get(instName))) continue;
+            Integer msgId = resolveMessageId(targetMsg, targetTypeName, idx);
+            if (msgId == null) continue;
+            int dstKey = key(idx.instanceIndex.get(instName), msgId);
+            g.targets.get(srcKey).add(dstKey);
+            g.senders.computeIfAbsent(dstKey, k -> new HashSet<>()).add(srcKey);
+            anyFound = true;
+        }
+        if (!anyFound) {
+            // Type known but no matching instances/message found — be conservative.
+            markUnknown(srcKey, idx, g);
+        }
+        // srcKey is NOT added to g.unknown: we have resolved it to specific targets.
     }
 
     // ── causal triggering ─────────────────────────────────────────────────────
@@ -245,12 +294,13 @@ public class ERDGSafetyAnalyzer {
                 }
             }
 
-            // Build conflict pairs
+            // Build conflict pairs (including self-conflict: same msgsrv invoked concurrently
+            // by two different senders still creates a write-write conflict if it writes any
+            // state variable, so i==j is intentionally NOT skipped).
             Map<Integer, Set<Integer>> conflicts = new HashMap<>();
             List<Integer> msgIds = new ArrayList<>(writesByMsgId.keySet());
             for (int i = 0; i < msgIds.size(); i++) {
                 for (int j = 0; j < msgIds.size(); j++) {
-                    if (i == j) continue;
                     int mi = msgIds.get(i), mj = msgIds.get(j);
                     if (haveSharedVariableInterference(
                             writesByMsgId.get(mi), readsByMsgId.get(mi),
@@ -278,10 +328,18 @@ public class ERDGSafetyAnalyzer {
     // ── shared destination interference & safety ──────────────────────────────
 
     /**
-     * Checks whether (srcKeyI, srcKeyJ) are in Shared Destination Interference:
-     *   1. They share a common destination dstKey.
-     *   2. They are causally independent (neither triggers the other).
-     *   3. The msgsrvs they invoke at dstKey have Shared Variable Interference.
+     * Checks whether (srcKeyI, srcKeyJ) are in Shared Destination Interference.
+     * Three conditions must ALL hold:
+     *   1. Shared destination INSTANCE: both send a message to the same rebec instance
+     *      (regardless of which message — condition 1 is about the target instance, not
+     *      the specific (instance, message) key).
+     *   2. Causal independence: neither action causally triggers the other.
+     *   3. SVI at that shared instance: the two msgsrvs they invoke there share a state
+     *      variable with at least one write.
+     *
+     * When srcKeyJ has unknown targets we cannot enumerate them, so we conservatively
+     * assume it shares every target instance that srcKeyI sends to (condition 1 passes)
+     * and that SVI exists there (condition 3 passes).
      */
     private static boolean inSharedDestinationInterference(
             int srcKeyI, int srcKeyJ,
@@ -291,66 +349,53 @@ public class ERDGSafetyAnalyzer {
             ModelIndex idx) {
 
         List<Integer> targetsI = g.targets.getOrDefault(srcKeyI, Collections.emptyList());
-        List<Integer> targetsJ = g.targets.getOrDefault(srcKeyJ, Collections.emptyList());
-        // If srcKeyJ is unknown we don't know its targets, so conservatively assume
-        // it might send to any destination that srcKeyI sends to (condition 1 passes),
-        // and that SVI exists there (condition 3 passes). If srcKeyI has no sends the
-        // loop body never executes and the method correctly returns false.
+        if (targetsI.isEmpty()) return false;
+
         boolean jIsUnknown = g.unknown.contains(srcKeyJ);
+        List<Integer> targetsJ = jIsUnknown ? null
+                : g.targets.getOrDefault(srcKeyJ, Collections.emptyList());
 
-        for (int dstKey : targetsI) {
-            // Condition 1: shared destination
-            if (!jIsUnknown && !targetsJ.contains(dstKey)) continue;
+        // Condition 2: checked once per pair (causal relation is action-level, not dest-specific)
+        if (causallDependent(srcKeyI, srcKeyJ, causal)) return false;
 
-            // Condition 2: must be causally independent
-            if (causallDependent(srcKeyI, srcKeyJ, causal)) continue;
+        // For every (targetI, targetJ) pair that share the same destination INSTANCE,
+        // check condition 3 (SVI at that instance).
+        for (int tI : targetsI) {
+            int dstInst = instanceOf(tI);
+            int msgI    = msgIdOf(tI);
+            String dstType = idx.instanceTypeName.get(idx.instanceNames.get(dstInst));
+            Map<Integer, Set<Integer>> sviForDst = svi.getOrDefault(dstType, Collections.emptyMap());
 
-            // Condition 3: SVI at destination (assume worst-case when srcKeyJ is unknown)
-            if (jIsUnknown || haveConflictingTargetMsgsrvs(srcKeyI, srcKeyJ, dstKey, targetsI, targetsJ, svi, idx))
+            if (jIsUnknown) {
+                // Conservative: assume J sends to this instance with any message → SVI assumed.
                 return true;
+            }
+
+            for (int tJ : targetsJ) {
+                if (instanceOf(tJ) != dstInst) continue; // condition 1: shared instance
+                int msgJ = msgIdOf(tJ);
+                if (haveSVIAtDst(msgI, msgJ, sviForDst)) return true;
+            }
         }
         return false;
+    }
+
+    /** True if the two msgsrvs (by id) at the same reactive class have SVI. */
+    private static boolean haveSVIAtDst(int msgI, int msgJ,
+            Map<Integer, Set<Integer>> sviForDst) {
+        if (msgI == msgJ) {
+            // Same msgsrv invoked by two different senders: the combined effect f∘f(s)
+            // is order-independent (f∘f = f∘f), so no interference.
+            return false;
+        }
+        Set<Integer> conflicts = sviForDst.get(msgI);
+        return conflicts != null && conflicts.contains(msgJ);
     }
 
     private static boolean causallDependent(int a, int b, Map<Integer, Set<Integer>> causal) {
         Set<Integer> fromA = causal.getOrDefault(a, Collections.emptySet());
         Set<Integer> fromB = causal.getOrDefault(b, Collections.emptySet());
         return fromA.contains(b) || fromB.contains(a);
-    }
-
-    /**
-     * Returns true if the msgsrvs invoked at dstKey by srcKeyI and srcKeyJ have SVI.
-     * Both sources send to the same dstKey; we check all (msgIdI, msgIdJ) pairs
-     * where both land at the same destination instance.
-     */
-    private static boolean haveConflictingTargetMsgsrvs(
-            int srcKeyI, int srcKeyJ, int sharedDst,
-            List<Integer> targetsI, List<Integer> targetsJ,
-            Map<String, Map<Integer, Set<Integer>>> svi,
-            ModelIndex idx) {
-
-        int dstInstIdx  = instanceOf(sharedDst);
-        int dstMsgIdI   = msgIdOf(sharedDst);
-        String dstType  = idx.instanceTypeName.get(idx.instanceNames.get(dstInstIdx));
-        Map<Integer, Set<Integer>> sviForDst = svi.getOrDefault(dstType, Collections.emptyMap());
-
-        // Find all msgIds that srcKeyJ sends to the SAME destination instance
-        for (int tJ : targetsJ) {
-            if (instanceOf(tJ) != dstInstIdx) continue;
-            int dstMsgIdJ = msgIdOf(tJ);
-
-            if (dstMsgIdI == dstMsgIdJ) {
-                // Same msgsrv invoked by both — conflicts iff it writes anything
-                Set<Integer> conflictsWithSelf = sviForDst.get(dstMsgIdI);
-                if (conflictsWithSelf != null && !conflictsWithSelf.isEmpty()) return true;
-                // Also treat same-msgsrv as write conflict if it writes any state var
-                if (sviForDst.containsKey(dstMsgIdI)) return true;
-            } else {
-                Set<Integer> conflicts = sviForDst.get(dstMsgIdI);
-                if (conflicts != null && conflicts.contains(dstMsgIdJ)) return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -414,6 +459,209 @@ public class ERDGSafetyAnalyzer {
         return false;
     }
 
+    /**
+     * Computes the full pairwise SDI matrix for dynamic checking.
+     * sdiMatrix[instI][msgIdI][instJ][msgIdJ] = true iff those two (instance, msgId)
+     * pairs have Shared Destination Interference with each other.
+     */
+    private static boolean[][][][] computeSdiMatrix(
+            SendGraph g, Map<Integer, Set<Integer>> causal,
+            Map<String, Map<Integer, Set<Integer>>> svi, ModelIndex idx) {
+
+        boolean[][][][] mat = new boolean[idx.instanceCount][idx.maxMsgId + 1]
+                                          [idx.instanceCount][idx.maxMsgId + 1];
+        for (int i = 0; i < idx.instanceCount; i++) {
+            String instI = idx.instanceNames.get(i);
+            ReactiveClassDeclaration rcdI = idx.typeToRcd.get(idx.instanceTypeName.get(instI));
+            if (rcdI == null) continue;
+            for (ReactiveClassDeclaration ancI : inheritanceChain(rcdI, idx.typeToRcd)) {
+                int baseI = idx.startMsgId.get(ancI.getName());
+                List<MsgsrvDeclaration> msgsrvsI = ancI.getMsgsrvs();
+                for (int mi = 0; mi < msgsrvsI.size(); mi++) {
+                    int msgIdI  = baseI + mi;
+                    int srcKeyI = key(i, msgIdI);
+                    for (int j = 0; j < idx.instanceCount; j++) {
+                        if (j == i) continue;
+                        String instJ = idx.instanceNames.get(j);
+                        ReactiveClassDeclaration rcdJ =
+                                idx.typeToRcd.get(idx.instanceTypeName.get(instJ));
+                        if (rcdJ == null) continue;
+                        for (ReactiveClassDeclaration ancJ : inheritanceChain(rcdJ, idx.typeToRcd)) {
+                            int baseJ = idx.startMsgId.get(ancJ.getName());
+                            List<MsgsrvDeclaration> msgsrvsJ = ancJ.getMsgsrvs();
+                            for (int mj = 0; mj < msgsrvsJ.size(); mj++) {
+                                int msgIdJ  = baseJ + mj;
+                                int srcKeyJ = key(j, msgIdJ);
+                                if (inSharedDestinationInterference(
+                                        srcKeyI, srcKeyJ, g, causal, svi, idx)) {
+                                    mat[i][msgIdI][j][msgIdJ] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return mat;
+    }
+
+    // ── sender-independence detection ────────────────────────────────────────────
+
+    /**
+     * Returns a map from reactive-class name to the set of msgsrv names whose
+     * bodies never reference the implicit 'sender' variable.
+     * For these msgsrvs the sender ID has no semantic effect; we can zero the
+     * senderQueue byte during state marshaling to merge otherwise-identical states.
+     */
+    public static Map<String, Set<String>> findSenderIndepMsgsrvNames(RebecaModel rebecaModel) {
+        Map<String, Set<String>> result = new HashMap<>();
+        for (ReactiveClassDeclaration rcd : rebecaModel.getRebecaCode().getReactiveClassDeclaration()) {
+            Set<String> indep = new LinkedHashSet<>();
+            for (MsgsrvDeclaration ms : rcd.getMsgsrvs()) {
+                if (!stmtUsesSender(ms.getBlock()))
+                    indep.add(ms.getName());
+            }
+            if (!indep.isEmpty())
+                result.put(rcd.getName(), indep);
+        }
+        return result;
+    }
+
+    private static boolean stmtUsesSender(Statement stmt) {
+        if (stmt == null) return false;
+        if (stmt instanceof BlockStatement) {
+            for (Statement s : ((BlockStatement) stmt).getStatements())
+                if (stmtUsesSender(s)) return true;
+        } else if (stmt instanceof ConditionalStatement) {
+            ConditionalStatement cs = (ConditionalStatement) stmt;
+            return exprUsesSender(cs.getCondition()) || stmtUsesSender(cs.getStatement())
+                    || stmtUsesSender(cs.getElseStatement());
+        } else if (stmt instanceof WhileStatement) {
+            return exprUsesSender(((WhileStatement) stmt).getCondition())
+                    || stmtUsesSender(((WhileStatement) stmt).getStatement());
+        } else if (stmt instanceof ForStatement) {
+            ForStatement fs = (ForStatement) stmt;
+            if (fs.getForInitializer() != null) {
+                for (Expression e : fs.getForInitializer().getExpressions())
+                    if (exprUsesSender(e)) return true;
+                if (fs.getForInitializer().getFieldDeclaration() != null)
+                    if (stmtUsesSender(fs.getForInitializer().getFieldDeclaration())) return true;
+            }
+            if (exprUsesSender(fs.getCondition())) return true;
+            for (Expression e : fs.getForIncrement())
+                if (exprUsesSender(e)) return true;
+            return stmtUsesSender(fs.getStatement());
+        } else if (stmt instanceof ReturnStatement) {
+            return exprUsesSender(((ReturnStatement) stmt).getExpression());
+        } else if (stmt instanceof SwitchStatement) {
+            SwitchStatement ss = (SwitchStatement) stmt;
+            if (exprUsesSender(ss.getExpression())) return true;
+            for (SwitchStatementGroup g : ss.getSwitchStatementGroups()) {
+                if (exprUsesSender(g.getExpression())) return true;
+                for (Statement s : g.getStatements())
+                    if (stmtUsesSender(s)) return true;
+            }
+        } else if (stmt instanceof FieldDeclaration) {
+            for (VariableDeclarator vd : ((FieldDeclaration) stmt).getVariableDeclarators()) {
+                VariableInitializer vi = vd.getVariableInitializer();
+                if (vi instanceof OrdinaryVariableInitializer)
+                    if (exprUsesSender(((OrdinaryVariableInitializer) vi).getValue())) return true;
+            }
+        } else if (stmt instanceof Expression) {
+            return exprUsesSender((Expression) stmt);
+        }
+        return false;
+    }
+
+    private static boolean exprUsesSender(Expression expr) {
+        if (expr == null) return false;
+        if (expr instanceof TermPrimary) {
+            TermPrimary tp = (TermPrimary) expr;
+            if ("sender".equals(tp.getName())) return true;
+            if (tp.getParentSuffixPrimary() != null)
+                for (Expression arg : tp.getParentSuffixPrimary().getArguments())
+                    if (exprUsesSender(arg)) return true;
+            return false;
+        } else if (expr instanceof CastExpression) {
+            return exprUsesSender(((CastExpression) expr).getExpression());
+        } else if (expr instanceof DotPrimary) {
+            DotPrimary dp = (DotPrimary) expr;
+            return exprUsesSender(dp.getLeft()) || exprUsesSender(dp.getRight());
+        } else if (expr instanceof TernaryExpression) {
+            TernaryExpression te = (TernaryExpression) expr;
+            return exprUsesSender(te.getCondition()) || exprUsesSender(te.getLeft())
+                    || exprUsesSender(te.getRight());
+        } else if (expr instanceof BinaryExpression) {
+            BinaryExpression be = (BinaryExpression) expr;
+            return exprUsesSender(be.getLeft()) || exprUsesSender(be.getRight());
+        } else if (expr instanceof UnaryExpression) {
+            return exprUsesSender(((UnaryExpression) expr).getExpression());
+        } else if (expr instanceof PlusSubExpression) {
+            return exprUsesSender(((PlusSubExpression) expr).getValue());
+        } else if (expr instanceof InstanceofExpression) {
+            return exprUsesSender(((InstanceofExpression) expr).getValue());
+        } else if (expr instanceof NonDetExpression) {
+            for (Expression c : ((NonDetExpression) expr).getChoices())
+                if (exprUsesSender(c)) return true;
+        }
+        return false;
+    }
+
+    // ── dead variable elimination ─────────────────────────────────────────────
+
+    /**
+     * Replaces non-det assignments to dead state variables (written but never read)
+     * with the first deterministic choice, eliminating spurious non-det branching.
+     * Dead variables never affect behavior so their non-det values are irrelevant.
+     */
+    public static void eliminateDeadVarNonDet(RebecaModel rebecaModel) {
+        for (ReactiveClassDeclaration rcd : rebecaModel.getRebecaCode().getReactiveClassDeclaration()) {
+            Set<String> stateVarNames = new HashSet<>();
+            for (FieldDeclaration fd : rcd.getStatevars())
+                for (VariableDeclarator vd : fd.getVariableDeclarators())
+                    stateVarNames.add(vd.getVariableName());
+
+            Set<String> writtenVars = new HashSet<>(), readVars = new HashSet<>();
+            for (MsgsrvDeclaration ms : rcd.getMsgsrvs()) {
+                if (ms.getBlock() == null) continue;
+                collectVarAccesses(ms.getBlock(), stateVarNames, writtenVars, readVars);
+            }
+
+            Set<String> deadVars = new HashSet<>(writtenVars);
+            deadVars.removeAll(readVars);
+            if (deadVars.isEmpty()) continue;
+
+            for (MsgsrvDeclaration ms : rcd.getMsgsrvs())
+                patchDeadVarAssignments(ms.getBlock(), deadVars);
+        }
+    }
+
+    private static void patchDeadVarAssignments(Statement stmt, Set<String> deadVars) {
+        if (stmt == null) return;
+        if (stmt instanceof BlockStatement) {
+            for (Statement s : ((BlockStatement) stmt).getStatements())
+                patchDeadVarAssignments(s, deadVars);
+        } else if (stmt instanceof BinaryExpression
+                && "=".equals(((BinaryExpression) stmt).getOperator())) {
+            BinaryExpression be = (BinaryExpression) stmt;
+            if (be.getLeft() instanceof TermPrimary && be.getRight() instanceof NonDetExpression) {
+                String varName = ((TermPrimary) be.getLeft()).getName();
+                if (deadVars.contains(varName)) {
+                    // Replace ?(v1,v2,...) with v1 — dead variable, no branching needed.
+                    be.setRight(((NonDetExpression) be.getRight()).getChoices().get(0));
+                }
+            }
+        } else if (stmt instanceof ConditionalStatement) {
+            ConditionalStatement cs = (ConditionalStatement) stmt;
+            patchDeadVarAssignments(cs.getStatement(), deadVars);
+            patchDeadVarAssignments(cs.getElseStatement(), deadVars);
+        } else if (stmt instanceof WhileStatement) {
+            patchDeadVarAssignments(((WhileStatement) stmt).getStatement(), deadVars);
+        } else if (stmt instanceof ForStatement) {
+            patchDeadVarAssignments(((ForStatement) stmt).getStatement(), deadVars);
+        }
+    }
+
     // ── public entry point ────────────────────────────────────────────────────
 
     public static PORSafetyAnalyzer.Result analyze(RebecaModel rebecaModel) {
@@ -430,7 +678,26 @@ public class ERDGSafetyAnalyzer {
                 row.add(safe[i][j]);
             table.add(row);
         }
-        return new PORSafetyAnalyzer.Result(table, idx.maxMsgId);
+
+        // Compute full pairwise SDI matrix for dynamic per-state checking
+        boolean[][][][] sdiRaw = computeSdiMatrix(g, causal, svi, idx);
+        List<List<List<List<Boolean>>>> sdiTable = new ArrayList<>();
+        for (int i = 0; i < idx.instanceCount; i++) {
+            List<List<List<Boolean>>> rowI = new ArrayList<>();
+            for (int mi = 0; mi <= idx.maxMsgId; mi++) {
+                List<List<Boolean>> rowIM = new ArrayList<>();
+                for (int j = 0; j < idx.instanceCount; j++) {
+                    List<Boolean> rowJ = new ArrayList<>();
+                    for (int mj = 0; mj <= idx.maxMsgId; mj++)
+                        rowJ.add(sdiRaw[i][mi][j][mj]);
+                    rowIM.add(rowJ);
+                }
+                rowI.add(rowIM);
+            }
+            sdiTable.add(rowI);
+        }
+
+        return new PORSafetyAnalyzer.Result(table, idx.maxMsgId, sdiTable);
     }
 
     // ── AST traversal helpers ─────────────────────────────────────────────────

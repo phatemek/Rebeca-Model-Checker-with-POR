@@ -149,18 +149,67 @@
 	#ifdef SYMM
 	void AbstractTimedActor::marshalRebecVarsToArray(byte* array, byte* perm) {
 	    int i, j, marshalIndex = 0;
-	    for (i = (shift ? 1 : 0); i < maxQueueLength; i++)
-	        array[marshalIndex++] = messageQueue[i];
+	    int qStart = (shift ? 1 : 0);
+
+	    // Pre-compute permuted params for all slots so we can sort by canonical values.
+	    byte tempParams[maxQueueLength > 0 && maxParamLength > 0 ? maxQueueLength * maxParamLength : 1];
+	    if (maxParamLength > 0) {
+	        for (i = qStart; i < maxQueueLength; i++) {
+	            marshalParamsWithPerm(&tempParams[(i - qStart) * maxParamLength], paramQueue[i],
+	                                  (messageQueue[i] ? messageQueue[i] : (byte)0), perm);
+	        }
+	    }
+
+	    // Canonical sort by (executionTime, msgId, permuted_params, permuted_senderQ).
+	    // senderQ (permuted) is the tiebreaker so that same-message entries in different
+	    // sender orders produce identical canonical arrays and get merged in the hash table.
+	    int sortedIdx[maxQueueLength];
+	    for (i = 0; i < maxQueueLength; i++) sortedIdx[i] = i;
+	    for (int si = qStart + 1; si < maxQueueLength; si++) {
+	        int key = sortedIdx[si];
+	        if (!messageQueue[key]) break;
+	        int sj = si;
+	        while (sj > qStart) {
+	            int prev = sortedIdx[sj - 1];
+	            if (!messageQueue[prev]) break;
+	            if (executionTime[prev] != executionTime[key]) break;
+	            bool prevGreater = false;
+	            if ((unsigned char)messageQueue[prev] > (unsigned char)messageQueue[key]) {
+	                prevGreater = true;
+	            } else if (messageQueue[prev] == messageQueue[key]) {
+	                bool paramsEqual = true;
+	                if (maxParamLength > 0) {
+	                    byte* pa = &tempParams[(prev - qStart) * maxParamLength];
+	                    byte* pb = &tempParams[(key - qStart) * maxParamLength];
+	                    for (int pk = 0; pk < maxParamLength; pk++) {
+	                        if ((unsigned char)pa[pk] > (unsigned char)pb[pk]) { prevGreater = true; paramsEqual = false; break; }
+	                        else if ((unsigned char)pa[pk] < (unsigned char)pb[pk]) { paramsEqual = false; break; }
+	                    }
+	                }
+	                if (paramsEqual) {
+	                    byte permPrev = (messageQueue[prev] ? perm[(unsigned char)senderQueue[prev]] : (byte)0);
+	                    byte permKey  = (messageQueue[key]  ? perm[(unsigned char)senderQueue[key]]  : (byte)0);
+	                    if (permPrev > permKey) prevGreater = true;
+	                }
+	            }
+	            if (!prevGreater) break;
+	            sortedIdx[sj] = sortedIdx[sj - 1];
+	            sj--;
+	        }
+	        sortedIdx[sj] = key;
+	    }
+
+	    // Original layout: [msgQ(sorted) | sQ(sorted,permuted) | paramQ(sorted,permuted) | stateVars(permuted)]
+	    for (i = qStart; i < maxQueueLength; i++) array[marshalIndex++] = messageQueue[sortedIdx[i]];
 	    if (shift) array[marshalIndex++] = 0;
 
-	    for (i = (shift ? 1 : 0); i < maxQueueLength; i++)
-	        array[marshalIndex++] = (messageQueue[i] ? perm[(unsigned char)senderQueue[i]] : (byte)0);
+	    for (i = qStart; i < maxQueueLength; i++)
+	        array[marshalIndex++] = (messageQueue[sortedIdx[i]] ? perm[(unsigned char)senderQueue[sortedIdx[i]]] : (byte)0);
 	    if (shift) array[marshalIndex++] = 0;
 
 	    if (maxParamLength != 0) {
-	        for (i = (shift ? 1 : 0); i < maxQueueLength; i++) {
-	            marshalParamsWithPerm(&array[marshalIndex], paramQueue[i],
-	                                  (messageQueue[i] ? messageQueue[i] : (byte)0), perm);
+	        for (i = qStart; i < maxQueueLength; i++) {
+	            memcpy(&array[marshalIndex], &tempParams[(sortedIdx[i] - qStart) * maxParamLength], maxParamLength);
 	            marshalIndex += maxParamLength;
 	        }
 	        if (shift) {

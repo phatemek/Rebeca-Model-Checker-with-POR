@@ -49,7 +49,7 @@
 	    }
 	    else {
 	        unsigned long a, b, len, length;
-	
+
 	        length = len = stateSize;
 	        byte *k = v;
 	        a = b = 0x9e3779b9;

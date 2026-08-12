@@ -16,6 +16,23 @@
 
 #if ($fileGeneratorProperties.isReduction())
 bool TimedModelChecker::areActiveActionsSafe(byte* state, int r, int propertySelector) {
+#if ($fileGeneratorProperties.isAriaReduction())
+    // Dynamic SDI check: r is safe iff no currently-enabled j has SDI with r.
+    static bool sdiPairs[REBEC_COUNT][$maxMsgIdPlusOne][REBEC_COUNT][$maxMsgIdPlusOne] = {
+#foreach($rowI in $sdiMatrix)
+        { #foreach($rowIM in $rowI){ #foreach($rowJ in $rowIM){ #foreach($val in $rowJ)$val#if(!$foreach.last), #end#end }#if(!$foreach.last), #end#end }#if(!$foreach.last), #end#end }#if(!$foreach.last),#end
+
+#end
+    };
+    int rMsgId = (unsigned char)rebecs[r]->messageQueue[0];
+    for (int j = 0; j < REBEC_COUNT; j++) {
+        if (j == r) continue;
+        int jMsgId = (unsigned char)rebecs[j]->messageQueue[0];
+        if (jMsgId == 0) continue;
+        if (sdiPairs[r][rMsgId][j][jMsgId]) return false;
+    }
+    return true;
+#else
 	static bool safeActions[REBEC_COUNT][$maxMsgIdPlusOne] = {
 #foreach($row in $safeActionsTable)
 		{ #foreach($val in $row)$val#if(!$foreach.last), #end#end }#if(!$foreach.last),#end
@@ -23,6 +40,7 @@ bool TimedModelChecker::areActiveActionsSafe(byte* state, int r, int propertySel
 #end
 	};
 	return safeActions[r][rebecs[r]->messageQueue[0]];
+#end
 }
 #end
 

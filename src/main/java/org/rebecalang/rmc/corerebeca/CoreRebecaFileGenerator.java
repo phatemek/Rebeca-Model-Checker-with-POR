@@ -388,7 +388,8 @@ public class CoreRebecaFileGenerator extends AbstractFileGenerator {
 		int stateSize = getStateSize(baseClassDeclaration);
 		context.put("stateSize", stateSize);
 		context.put("AnnotationsUtility", AnnotationsUtility.getInstance());
-		
+		context.put("fileGeneratorProperties", fileGeneratorProperties);
+
 		mergeTemplat(context, FilesNames.REACTIVE_CLASS_HEADER_TEMPLATE, fileName + "Actor.h");
 		
 		mergeTemplat(context, FilesNames.REACTIVE_CLASS_CPP_TEMPLATE, fileName + "Actor.cpp");

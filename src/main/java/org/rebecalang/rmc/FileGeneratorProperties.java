@@ -1,5 +1,9 @@
 package org.rebecalang.rmc;
 
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
 import org.rebecalang.compiler.utils.CoreVersion;
 
 public class FileGeneratorProperties {
@@ -7,6 +11,13 @@ public class FileGeneratorProperties {
 	protected boolean reduction;
 	protected boolean ariaReduction;
 	protected boolean symmetry;
+
+	// Per-class set of msgsrv names whose bodies never read 'sender'.
+	// Populated only when --aria is active; used to zero senderQueue bytes
+	// during state marshaling so different-sender same-message states merge.
+	private Map<String, Set<String>> senderIndepMsgsrvNames = new HashMap<>();
+	public Map<String, Set<String>> getSenderIndepMsgsrvNames() { return senderIndepMsgsrvNames; }
+	public void setSenderIndepMsgsrvNames(Map<String, Set<String>> m) { this.senderIndepMsgsrvNames = m; }
 	
 	protected String exportStateSpaceTargetFile;
 	

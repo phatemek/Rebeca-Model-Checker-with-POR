@@ -301,7 +301,8 @@ void AbstractTimedRebecaAnalyzer::sort(TimedRebecStateIndexType* sys) {
             byte* b = rebecs[tmp]->getLocalStateBytes(sys[tmp].tableIndex);
             if (a == NULL || b == NULL) break;
             int sz = rebecs[ai]->getStateSize();
-            // Skip queue bytes so physical sender IDs don't affect sort order.
+            // Original layout: [msgQ | sQ | paramQ | stateVars]
+            // Compare only stateVars: skip msgQ+sQ+paramQ at start.
             int queueBytes = rebecs[ai]->maxQueueLength * (2 + rebecs[ai]->maxParamLength);
             int cmpSz = sz - queueBytes;
             if (cmpSz <= 0 || memcmp(a + queueBytes, b + queueBytes, cmpSz) <= 0) break;

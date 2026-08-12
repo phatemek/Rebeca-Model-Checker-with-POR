@@ -87,6 +87,11 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 			patches.add(org.rebecalang.rmc.corerebeca.FilesNames.STORABLE_REACTIVE_CLASS_PATCH_TEMPLATE);
 			patches.add(FilesNames.STORABLE_REACTIVE_CLASS_PATCH_TEMPLATE);
 			patches.add(FilesNames.REACTIVE_CLASS_PATCH_TEMPLATE);
+			if (fileGenerationProperties.isAriaReduction()) {
+				org.rebecalang.rmc.ERDGSafetyAnalyzer.eliminateDeadVarNonDet(rebecaModel);
+				fileGenerationProperties.setSenderIndepMsgsrvNames(
+					org.rebecalang.rmc.ERDGSafetyAnalyzer.findSenderIndepMsgsrvNames(rebecaModel));
+			}
 			createActors(patches);
 
 			super.createBFSHashmapTemplate();
@@ -203,6 +208,8 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 						: org.rebecalang.rmc.PORSafetyAnalyzer.analyze(rebecaModel);
 		context.put("safeActionsTable", porResult.safeActionsTable);
 		context.put("maxMsgIdPlusOne", porResult.maxMsgId + 1);
+		if (porResult.sdiMatrix != null)
+			context.put("sdiMatrix", porResult.sdiMatrix);
 		context.put("fileGeneratorProperties", fileGeneratorProperties);
 
 		org.rebecalang.rmc.SymmetryAnalyzer.Result symmResult =

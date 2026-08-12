@@ -53,10 +53,23 @@ public class PORSafetyAnalyzer {
         public final List<List<Boolean>> safeActionsTable;
         /** Largest message ID across all types; second dimension of the array is maxMsgId+1. */
         public final int maxMsgId;
+        /**
+         * sdiMatrix[instI][msgIdI][instJ][msgIdJ] — true iff (instI, msgIdI) has
+         * Shared Destination Interference with (instJ, msgIdJ). Null for --por path.
+         */
+        public final List<List<List<List<Boolean>>>> sdiMatrix;
 
         Result(List<List<Boolean>> safeActionsTable, int maxMsgId) {
             this.safeActionsTable = safeActionsTable;
             this.maxMsgId = maxMsgId;
+            this.sdiMatrix = null;
+        }
+
+        Result(List<List<Boolean>> safeActionsTable, int maxMsgId,
+               List<List<List<List<Boolean>>>> sdiMatrix) {
+            this.safeActionsTable = safeActionsTable;
+            this.maxMsgId = maxMsgId;
+            this.sdiMatrix = sdiMatrix;
         }
     }
 
