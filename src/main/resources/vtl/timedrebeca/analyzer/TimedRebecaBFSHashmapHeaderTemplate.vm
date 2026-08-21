@@ -17,6 +17,8 @@ class TimedParentReference;
 class TimedBFSState : public BFSState<TimedRebecStateIndexType, TimedParentReference> {
 public:
     vector<RebecsShiftTime> shiftTimes;
+    int openCount = 0;           // number of open-border entries; 0 means fully closed
+    bool usedReducedSet = false; // true iff this state was processed with ample-set reduction
 };
 
 class TimedParentReference {

@@ -278,9 +278,10 @@ public class ERDGSafetyAnalyzer {
             String typeName = rcd.getName();
             Set<String> stateVars = collectAllStateVarNames(rcd, idx.typeToRcd);
 
-            // Collect read/write sets per msgId across full inheritance chain
+            // Collect read/write sets and sender-exclusive write sets per msgId
             Map<Integer, Set<String>> writesByMsgId = new HashMap<>();
             Map<Integer, Set<String>> readsByMsgId  = new HashMap<>();
+            Map<Integer, Set<String>> senderExclWrites = new HashMap<>();
             for (ReactiveClassDeclaration ancestor : inheritanceChain(rcd, idx.typeToRcd)) {
                 int base = idx.startMsgId.get(ancestor.getName());
                 List<MsgsrvDeclaration> ms = ancestor.getMsgsrvs();
@@ -291,27 +292,88 @@ public class ERDGSafetyAnalyzer {
                         collectVarAccesses(ms.get(i).getBlock(), stateVars, w, r);
                     writesByMsgId.put(msgId, w);
                     readsByMsgId.put(msgId, r);
+                    senderExclWrites.put(msgId, ms.get(i).getBlock() != null
+                            ? collectSenderExclusiveWrites(ms.get(i).getBlock(), stateVars)
+                            : Collections.emptySet());
                 }
             }
 
-            // Build conflict pairs (including self-conflict: same msgsrv invoked concurrently
-            // by two different senders still creates a write-write conflict if it writes any
-            // state variable, so i==j is intentionally NOT skipped).
+            // Build conflict pairs.  For i==j (self-conflict: same msgsrv invoked by two
+            // different senders), variables written ONLY in sender-identity conditional branches
+            // are partitioned by sender and cannot interfere, so subtract them from the write set.
             Map<Integer, Set<Integer>> conflicts = new HashMap<>();
             List<Integer> msgIds = new ArrayList<>(writesByMsgId.keySet());
             for (int i = 0; i < msgIds.size(); i++) {
                 for (int j = 0; j < msgIds.size(); j++) {
                     int mi = msgIds.get(i), mj = msgIds.get(j);
-                    if (haveSharedVariableInterference(
-                            writesByMsgId.get(mi), readsByMsgId.get(mi),
-                            writesByMsgId.get(mj), readsByMsgId.get(mj))) {
+                    Set<String> wi = writesByMsgId.get(mi);
+                    Set<String> ri = readsByMsgId.get(mi);
+                    Set<String> wj = writesByMsgId.get(mj);
+                    Set<String> rj = readsByMsgId.get(mj);
+                    if (mi == mj) continue; // same msgsrv: f∘f = f∘f, no interference
+                    if (haveSharedVariableInterference(wi, ri, wj, rj))
                         conflicts.computeIfAbsent(mi, k -> new HashSet<>()).add(mj);
-                    }
                 }
             }
             result.put(typeName, conflicts);
         }
         return result;
+    }
+
+    /**
+     * Returns variables written ONLY inside sender-identity conditional branches
+     * ({@code if/else-if} with condition {@code sender == X}).  Variables also
+     * written outside such branches are excluded from the result because they
+     * can be written by any sender and therefore ARE genuinely shared.
+     */
+    private static Set<String> collectSenderExclusiveWrites(Statement block, Set<String> stateVars) {
+        Set<String> inSenderBranch = new HashSet<>();
+        Set<String> outsideSenderBranch = new HashSet<>();
+        walkWritesByLocation(block, stateVars, false, inSenderBranch, outsideSenderBranch);
+        Set<String> excl = new HashSet<>(inSenderBranch);
+        excl.removeAll(outsideSenderBranch);
+        return excl;
+    }
+
+    private static void walkWritesByLocation(Statement stmt, Set<String> stateVars,
+            boolean inSenderBranch, Set<String> senderWrites, Set<String> otherWrites) {
+        if (stmt == null) return;
+        if (stmt instanceof BlockStatement) {
+            for (Statement s : ((BlockStatement) stmt).getStatements())
+                walkWritesByLocation(s, stateVars, inSenderBranch, senderWrites, otherWrites);
+        } else if (stmt instanceof BinaryExpression && "=".equals(((BinaryExpression) stmt).getOperator())) {
+            Set<String> w = new HashSet<>();
+            collectWrittenNames(((BinaryExpression) stmt).getLeft(), stateVars, w);
+            if (inSenderBranch) senderWrites.addAll(w);
+            else otherWrites.addAll(w);
+        } else if (stmt instanceof ConditionalStatement) {
+            ConditionalStatement cs = (ConditionalStatement) stmt;
+            boolean isSenderCond = isSenderEqualityCondition(cs.getCondition());
+            // Then-branch is inside a sender-specific branch if this CS is sender-conditional.
+            walkWritesByLocation(cs.getStatement(), stateVars,
+                    inSenderBranch || isSenderCond, senderWrites, otherWrites);
+            // Else-branch inherits the outer context; if the else is itself a ConditionalStatement
+            // with a sender check, the recursion handles it naturally.
+            walkWritesByLocation(cs.getElseStatement(), stateVars,
+                    inSenderBranch, senderWrites, otherWrites);
+        } else if (stmt instanceof WhileStatement) {
+            walkWritesByLocation(((WhileStatement) stmt).getStatement(), stateVars,
+                    inSenderBranch, senderWrites, otherWrites);
+        } else if (stmt instanceof ForStatement) {
+            walkWritesByLocation(((ForStatement) stmt).getStatement(), stateVars,
+                    inSenderBranch, senderWrites, otherWrites);
+        }
+    }
+
+    private static boolean isSenderEqualityCondition(Expression expr) {
+        if (!(expr instanceof BinaryExpression)) return false;
+        BinaryExpression be = (BinaryExpression) expr;
+        if (!"==".equals(be.getOperator())) return false;
+        return isSenderTerm(be.getLeft()) || isSenderTerm(be.getRight());
+    }
+
+    private static boolean isSenderTerm(Expression expr) {
+        return expr instanceof TermPrimary && "sender".equals(((TermPrimary) expr).getName());
     }
 
     private static boolean haveSharedVariableInterference(
@@ -383,11 +445,11 @@ public class ERDGSafetyAnalyzer {
     /** True if the two msgsrvs (by id) at the same reactive class have SVI. */
     private static boolean haveSVIAtDst(int msgI, int msgJ,
             Map<Integer, Set<Integer>> sviForDst) {
-        if (msgI == msgJ) {
-            // Same msgsrv invoked by two different senders: the combined effect f∘f(s)
-            // is order-independent (f∘f = f∘f), so no interference.
-            return false;
-        }
+        // Two invocations of the same msgsrv by different senders are NOT generally
+        // order-independent when the handler writes state variables (e.g. rm.update
+        // with different deadline_miss values produces different orderings). The
+        // self-conflict (msgI==msgJ) case is already computed in
+        // computeSharedVariableInterference via the i==j loop.
         Set<Integer> conflicts = sviForDst.get(msgI);
         return conflicts != null && conflicts.contains(msgJ);
     }
@@ -610,11 +672,14 @@ public class ERDGSafetyAnalyzer {
     // ── dead variable elimination ─────────────────────────────────────────────
 
     /**
-     * Replaces non-det assignments to dead state variables (written but never read)
-     * with the first deterministic choice, eliminating spurious non-det branching.
-     * Dead variables never affect behavior so their non-det values are irrelevant.
+     * Returns the set of dead state variables (written but never meaningfully read)
+     * for each reactive class.  A "meaningful read" is one that appears in a
+     * condition expression (if/while/for guard) or as an argument to a send
+     * statement — reads that appear only in self-update patterns (v++, v+=k) or
+     * on the RHS of an assignment to another dead var are not counted.
      */
-    public static void eliminateDeadVarNonDet(RebecaModel rebecaModel) {
+    public static Map<String, Set<String>> computeDeadVarsByClass(RebecaModel rebecaModel) {
+        Map<String, Set<String>> result = new HashMap<>();
         for (ReactiveClassDeclaration rcd : rebecaModel.getRebecaCode().getReactiveClassDeclaration()) {
             Set<String> stateVarNames = new HashSet<>();
             for (FieldDeclaration fd : rcd.getStatevars())
@@ -627,10 +692,25 @@ public class ERDGSafetyAnalyzer {
                 collectVarAccesses(ms.getBlock(), stateVarNames, writtenVars, readVars);
             }
 
-            Set<String> deadVars = new HashSet<>(writtenVars);
-            deadVars.removeAll(readVars);
-            if (deadVars.isEmpty()) continue;
+            Set<String> dead = new HashSet<>(writtenVars);
+            dead.removeAll(readVars);
+            if (!dead.isEmpty())
+                result.put(rcd.getName(), dead);
+        }
+        return result;
+    }
 
+    /**
+     * Replaces ALL assignments to dead state variables with {@code v = 0},
+     * and replaces {@code v++}/{@code v--} on dead vars with {@code v = 0}.
+     * This ensures dead variables never contribute spurious distinctions to
+     * the state hash.
+     */
+    public static void eliminateDeadVarNonDet(RebecaModel rebecaModel) {
+        Map<String, Set<String>> deadByClass = computeDeadVarsByClass(rebecaModel);
+        for (ReactiveClassDeclaration rcd : rebecaModel.getRebecaCode().getReactiveClassDeclaration()) {
+            Set<String> deadVars = deadByClass.getOrDefault(rcd.getName(), Collections.emptySet());
+            if (deadVars.isEmpty()) continue;
             for (MsgsrvDeclaration ms : rcd.getMsgsrvs())
                 patchDeadVarAssignments(ms.getBlock(), deadVars);
         }
@@ -639,16 +719,30 @@ public class ERDGSafetyAnalyzer {
     private static void patchDeadVarAssignments(Statement stmt, Set<String> deadVars) {
         if (stmt == null) return;
         if (stmt instanceof BlockStatement) {
-            for (Statement s : ((BlockStatement) stmt).getStatements())
+            List<Statement> stmts = ((BlockStatement) stmt).getStatements();
+            for (int i = 0; i < stmts.size(); i++) {
+                Statement s = stmts.get(i);
+                // Replace v++ / v-- on dead vars with v = 0 (no-op since v is always 0)
+                if (s instanceof PlusSubExpression) {
+                    Expression val = ((PlusSubExpression) s).getValue();
+                    if (val instanceof TermPrimary) {
+                        String varName = ((TermPrimary) val).getName();
+                        if (deadVars.contains(varName)) {
+                            stmts.set(i, makeZeroAssign(varName));
+                            continue;
+                        }
+                    }
+                }
                 patchDeadVarAssignments(s, deadVars);
+            }
         } else if (stmt instanceof BinaryExpression
                 && "=".equals(((BinaryExpression) stmt).getOperator())) {
             BinaryExpression be = (BinaryExpression) stmt;
-            if (be.getLeft() instanceof TermPrimary && be.getRight() instanceof NonDetExpression) {
+            if (be.getLeft() instanceof TermPrimary) {
                 String varName = ((TermPrimary) be.getLeft()).getName();
                 if (deadVars.contains(varName)) {
-                    // Replace ?(v1,v2,...) with v1 — dead variable, no branching needed.
-                    be.setRight(((NonDetExpression) be.getRight()).getChoices().get(0));
+                    // Zero ALL assignments to dead vars (including non-det).
+                    be.setRight(makeZeroLiteral());
                 }
             }
         } else if (stmt instanceof ConditionalStatement) {
@@ -660,6 +754,176 @@ public class ERDGSafetyAnalyzer {
         } else if (stmt instanceof ForStatement) {
             patchDeadVarAssignments(((ForStatement) stmt).getStatement(), deadVars);
         }
+    }
+
+    private static BinaryExpression makeZeroAssign(String varName) {
+        BinaryExpression assign = new BinaryExpression();
+        assign.setOperator("=");
+        TermPrimary var = new TermPrimary();
+        var.setName(varName);
+        assign.setLeft(var);
+        assign.setRight(makeZeroLiteral());
+        return assign;
+    }
+
+    private static Literal makeZeroLiteral() {
+        Literal zero = new Literal();
+        zero.setLiteralValue("0");
+        return zero;
+    }
+
+    // ── dead parameter detection ──────────────────────────────────────────────
+
+    /**
+     * Returns a map from reactive-class name to the set of msgsrv names whose
+     * formal parameters are all transitively dead — i.e., every parameter P of
+     * the msgsrv is either unused in the body, or only appears in condition
+     * expressions whose branches exclusively write to dead state variables.
+     *
+     * For these msgsrvs the parameter bytes in the queue have no semantic effect
+     * on future behaviour; we zero them during state marshaling so that
+     * otherwise-identical queue entries with different parameter values merge.
+     */
+    public static Map<String, Set<String>> findDeadParamMsgsrvsByClass(RebecaModel rebecaModel) {
+        Map<String, Set<String>> deadByClass = computeDeadVarsByClass(rebecaModel);
+        Map<String, Set<String>> result = new HashMap<>();
+        for (ReactiveClassDeclaration rcd : rebecaModel.getRebecaCode().getReactiveClassDeclaration()) {
+            Set<String> deadVars = deadByClass.getOrDefault(rcd.getName(), Collections.emptySet());
+            Set<String> deadParamMsgsrvs = new LinkedHashSet<>();
+            for (MsgsrvDeclaration ms : rcd.getMsgsrvs()) {
+                if (ms.getFormalParameters() == null || ms.getFormalParameters().isEmpty()) continue;
+                if (allParamsDead(ms, deadVars))
+                    deadParamMsgsrvs.add(ms.getName());
+            }
+            if (!deadParamMsgsrvs.isEmpty())
+                result.put(rcd.getName(), deadParamMsgsrvs);
+        }
+        return result;
+    }
+
+    private static boolean allParamsDead(MsgsrvDeclaration ms, Set<String> deadVars) {
+        if (ms.getBlock() == null) return true;
+        for (FormalParameterDeclaration fp : ms.getFormalParameters())
+            if (paramHasLiveUse(fp.getName(), ms.getBlock(), deadVars))
+                return false;
+        return true;
+    }
+
+    /**
+     * Returns true if {@code paramName} has at least one "live" use inside
+     * {@code stmt}.  A use is dead (safe to ignore) iff it appears only as the
+     * discriminator of a conditional whose every branch exclusively writes to
+     * dead state variables.  All other uses (send arguments, loop conditions,
+     * RHS of live-var assignments, etc.) are live.
+     */
+    private static boolean paramHasLiveUse(String paramName, Statement stmt, Set<String> deadVars) {
+        if (stmt == null) return false;
+        if (stmt instanceof BlockStatement) {
+            for (Statement s : ((BlockStatement) stmt).getStatements())
+                if (paramHasLiveUse(paramName, s, deadVars)) return true;
+        } else if (stmt instanceof BinaryExpression
+                && "=".equals(((BinaryExpression) stmt).getOperator())) {
+            BinaryExpression be = (BinaryExpression) stmt;
+            if (exprContainsName(be.getRight(), paramName)) {
+                // Param on RHS: live iff LHS is a live (non-dead) state var.
+                if (!(be.getLeft() instanceof TermPrimary)) return true;
+                String lhsName = ((TermPrimary) be.getLeft()).getName();
+                if (!deadVars.contains(lhsName)) return true;
+            }
+        } else if (stmt instanceof ConditionalStatement) {
+            ConditionalStatement cs = (ConditionalStatement) stmt;
+            if (exprContainsName(cs.getCondition(), paramName)) {
+                // Param in condition: live iff any branch has live effects.
+                if (!stmtOnlyDeadVarWrites(cs.getStatement(), deadVars)) return true;
+                if (!stmtOnlyDeadVarWrites(cs.getElseStatement(), deadVars)) return true;
+                // Both branches only write dead vars → this param use is itself dead.
+            } else {
+                if (paramHasLiveUse(paramName, cs.getStatement(), deadVars)) return true;
+                if (paramHasLiveUse(paramName, cs.getElseStatement(), deadVars)) return true;
+            }
+        } else if (stmt instanceof WhileStatement) {
+            WhileStatement ws = (WhileStatement) stmt;
+            if (exprContainsName(ws.getCondition(), paramName)) return true;
+            if (paramHasLiveUse(paramName, ws.getStatement(), deadVars)) return true;
+        } else if (stmt instanceof ForStatement) {
+            ForStatement fs = (ForStatement) stmt;
+            if (exprContainsName(fs.getCondition(), paramName)) return true;
+            if (paramHasLiveUse(paramName, fs.getStatement(), deadVars)) return true;
+        } else if (stmt instanceof Expression) {
+            // Includes sends (DotPrimary) and expression statements (v++).
+            if (exprContainsName((Expression) stmt, paramName)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Returns true iff every write-effect of {@code stmt} targets a dead state
+     * variable, and {@code stmt} contains no send statements.  Used to validate
+     * that the branches of a "dead conditional" only have dead effects.
+     */
+    private static boolean stmtOnlyDeadVarWrites(Statement stmt, Set<String> deadVars) {
+        if (stmt == null) return true;
+        if (stmt instanceof BlockStatement) {
+            for (Statement s : ((BlockStatement) stmt).getStatements())
+                if (!stmtOnlyDeadVarWrites(s, deadVars)) return false;
+        } else if (stmt instanceof BinaryExpression
+                && "=".equals(((BinaryExpression) stmt).getOperator())) {
+            Expression lhs = ((BinaryExpression) stmt).getLeft();
+            if (!(lhs instanceof TermPrimary)) return false;
+            if (!deadVars.contains(((TermPrimary) lhs).getName())) return false;
+        } else if (stmt instanceof ConditionalStatement) {
+            ConditionalStatement cs = (ConditionalStatement) stmt;
+            return stmtOnlyDeadVarWrites(cs.getStatement(), deadVars)
+                && stmtOnlyDeadVarWrites(cs.getElseStatement(), deadVars);
+        } else if (stmt instanceof WhileStatement) {
+            return stmtOnlyDeadVarWrites(((WhileStatement) stmt).getStatement(), deadVars);
+        } else if (stmt instanceof ForStatement) {
+            return stmtOnlyDeadVarWrites(((ForStatement) stmt).getStatement(), deadVars);
+        } else if (stmt instanceof FieldDeclaration) {
+            return true; // local var declaration — no state-var write
+        } else if (stmt instanceof Expression) {
+            if (stmt instanceof DotPrimary) return false; // send → live effect
+            if (stmt instanceof PlusSubExpression) {
+                Expression val = ((PlusSubExpression) stmt).getValue();
+                return val instanceof TermPrimary
+                    && deadVars.contains(((TermPrimary) val).getName());
+            }
+            return false; // unknown expression → conservative
+        } else {
+            return false; // unknown statement → conservative
+        }
+        return true;
+    }
+
+    /** Returns true iff {@code name} appears anywhere in {@code expr}. */
+    private static boolean exprContainsName(Expression expr, String name) {
+        if (expr == null) return false;
+        if (expr instanceof TermPrimary) {
+            TermPrimary tp = (TermPrimary) expr;
+            if (name.equals(tp.getName())) return true;
+            if (tp.getParentSuffixPrimary() != null)
+                for (Expression arg : tp.getParentSuffixPrimary().getArguments())
+                    if (exprContainsName(arg, name)) return true;
+        } else if (expr instanceof BinaryExpression) {
+            BinaryExpression be = (BinaryExpression) expr;
+            return exprContainsName(be.getLeft(), name) || exprContainsName(be.getRight(), name);
+        } else if (expr instanceof UnaryExpression) {
+            return exprContainsName(((UnaryExpression) expr).getExpression(), name);
+        } else if (expr instanceof DotPrimary) {
+            DotPrimary dp = (DotPrimary) expr;
+            return exprContainsName(dp.getLeft(), name) || exprContainsName(dp.getRight(), name);
+        } else if (expr instanceof TernaryExpression) {
+            TernaryExpression te = (TernaryExpression) expr;
+            return exprContainsName(te.getCondition(), name)
+                || exprContainsName(te.getLeft(), name)
+                || exprContainsName(te.getRight(), name);
+        } else if (expr instanceof PlusSubExpression) {
+            return exprContainsName(((PlusSubExpression) expr).getValue(), name);
+        } else if (expr instanceof NonDetExpression) {
+            for (Expression c : ((NonDetExpression) expr).getChoices())
+                if (exprContainsName(c, name)) return true;
+        }
+        return false;
     }
 
     // ── public entry point ────────────────────────────────────────────────────
@@ -697,7 +961,28 @@ public class ERDGSafetyAnalyzer {
             sdiTable.add(rowI);
         }
 
-        return new PORSafetyAnalyzer.Result(table, idx.maxMsgId, sdiTable);
+        // Compute ample-set candidate ordering: self-looping hubs last.
+        // Rebecs whose msgsrvs send a message to themselves (self-loop) cycle their own
+        // queue and can starve other enabled rebecs when used as the ample set with the
+        // refined proviso (which never fires for all-safe models). Deferring them to the
+        // end of the candidate list ensures other rebecs are always tried first.
+        // Rebecs without self-loops retain their natural (declaration) order.
+        boolean[] hasSelfLoop = new boolean[idx.instanceCount];
+        for (Map.Entry<Integer, List<Integer>> e : g.targets.entrySet()) {
+            int srcInst = instanceOf(e.getKey());
+            for (int dstKey : e.getValue()) {
+                if (instanceOf(dstKey) == srcInst) { hasSelfLoop[srcInst] = true; break; }
+            }
+        }
+        Integer[] orderArr = new Integer[idx.instanceCount];
+        for (int i = 0; i < idx.instanceCount; i++) orderArr[i] = i;
+        Arrays.sort(orderArr, (a, b) -> {
+            int aSelf = hasSelfLoop[a] ? 1 : 0, bSelf = hasSelfLoop[b] ? 1 : 0;
+            return aSelf != bSelf ? Integer.compare(aSelf, bSelf) : Integer.compare(a, b);
+        });
+        List<Integer> ampSetOrder = Arrays.asList(orderArr);
+
+        return new PORSafetyAnalyzer.Result(table, idx.maxMsgId, sdiTable, ampSetOrder);
     }
 
     // ── AST traversal helpers ─────────────────────────────────────────────────

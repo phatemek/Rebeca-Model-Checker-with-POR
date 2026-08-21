@@ -18,6 +18,14 @@ public class FileGeneratorProperties {
 	private Map<String, Set<String>> senderIndepMsgsrvNames = new HashMap<>();
 	public Map<String, Set<String>> getSenderIndepMsgsrvNames() { return senderIndepMsgsrvNames; }
 	public void setSenderIndepMsgsrvNames(Map<String, Set<String>> m) { this.senderIndepMsgsrvNames = m; }
+
+	// Per-class set of msgsrv names whose ALL formal parameters are transitively dead
+	// (they never affect any live state variable or send argument).
+	// Populated only when --aria is active; used to zero paramQueue bytes
+	// during state marshaling so queue entries with different dead-param values merge.
+	private Map<String, Set<String>> deadParamMsgsrvsByClass = new HashMap<>();
+	public Map<String, Set<String>> getDeadParamMsgsrvsByClass() { return deadParamMsgsrvsByClass; }
+	public void setDeadParamMsgsrvsByClass(Map<String, Set<String>> m) { this.deadParamMsgsrvsByClass = m; }
 	
 	protected String exportStateSpaceTargetFile;
 	

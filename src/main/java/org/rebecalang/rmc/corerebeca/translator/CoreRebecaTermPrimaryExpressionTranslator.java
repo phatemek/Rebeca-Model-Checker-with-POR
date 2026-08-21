@@ -49,8 +49,8 @@ public class CoreRebecaTermPrimaryExpressionTranslator extends AbstractStatement
 		
 		int indexCounter = 0;
 		for (Expression expression : termPrimary.getIndices()) {
-			if (statementTranslatorContainer.isSafeMode()) {
-				retValue += "[(arrayIndexChecker=" + statementTranslatorContainer.translate(expression, "") + 
+			if (statementTranslatorContainer.isSafeMode() && termPrimary.getType() instanceof ArrayType) {
+				retValue += "[(arrayIndexChecker=" + statementTranslatorContainer.translate(expression, "") +
 						", assertion(arrayIndexChecker >= 0 && arrayIndexChecker <" +
 						((ArrayType)termPrimary.getType()).getDimensions().get(indexCounter) +
 						", string(\"Array index out of bound: \") + to_string((long long)arrayIndexChecker)" +

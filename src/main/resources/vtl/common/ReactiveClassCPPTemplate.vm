@@ -206,6 +206,7 @@ void ${reactiveClassName}Actor::marshalActorToArray(byte* array) {
     
 #if ($fileGeneratorProperties && $fileGeneratorProperties.isAriaReduction())
 #set($_siSet = $fileGeneratorProperties.getSenderIndepMsgsrvNames().get($reactiveClassName))
+#set($_dpSet = $fileGeneratorProperties.getDeadParamMsgsrvsByClass().get($reactiveClassName))
 #end
 	for (i = (shift ? 1 : 0); i < maxQueueLength; i++) {
 #if ($fileGeneratorProperties && $fileGeneratorProperties.isAriaReduction() && $_siSet && !$_siSet.isEmpty())
@@ -226,9 +227,23 @@ void ${reactiveClassName}Actor::marshalActorToArray(byte* array) {
 
 	if(maxParamLength != 0) {
         for (i = (shift ? 1 : 0); i < maxQueueLength; i++) {
+#if ($fileGeneratorProperties && $fileGeneratorProperties.isAriaReduction() && $_dpSet && !$_dpSet.isEmpty())
+            switch ((unsigned char)messageQueue[i]) {
+    #foreach($_dpName in $_dpSet)
+                case $_dpName.toUpperCase():
+                    memset(&array[marshalIndex], 0, maxParamLength);
+                    marshalIndex += maxParamLength;
+                    break;
+    #end
+                default:
+                    for (j = 0; j < maxParamLength; j++) array[marshalIndex++] = paramQueue[i][j];
+                    break;
+            }
+#else
             for (j = 0; j < maxParamLength; j++) {
                 array[marshalIndex++] = paramQueue[i][j];
             }
+#end
         }
         if (shift) {
             for (j = 0; j < maxParamLength; j++) {

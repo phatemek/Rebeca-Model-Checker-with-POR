@@ -59,10 +59,18 @@ public class PORSafetyAnalyzer {
          */
         public final List<List<List<List<Boolean>>>> sdiMatrix;
 
+        /**
+         * Ample-set candidate ordering: indices of rebec instances sorted so that
+         * workers (few incoming senders) come before hubs (many incoming senders).
+         * Null means use natural order 0..N-1.
+         */
+        public final List<Integer> ampSetOrder;
+
         Result(List<List<Boolean>> safeActionsTable, int maxMsgId) {
             this.safeActionsTable = safeActionsTable;
             this.maxMsgId = maxMsgId;
             this.sdiMatrix = null;
+            this.ampSetOrder = null;
         }
 
         Result(List<List<Boolean>> safeActionsTable, int maxMsgId,
@@ -70,6 +78,15 @@ public class PORSafetyAnalyzer {
             this.safeActionsTable = safeActionsTable;
             this.maxMsgId = maxMsgId;
             this.sdiMatrix = sdiMatrix;
+            this.ampSetOrder = null;
+        }
+
+        Result(List<List<Boolean>> safeActionsTable, int maxMsgId,
+               List<List<List<List<Boolean>>>> sdiMatrix, List<Integer> ampSetOrder) {
+            this.safeActionsTable = safeActionsTable;
+            this.maxMsgId = maxMsgId;
+            this.sdiMatrix = sdiMatrix;
+            this.ampSetOrder = ampSetOrder;
         }
     }
 

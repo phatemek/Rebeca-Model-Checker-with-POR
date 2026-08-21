@@ -91,6 +91,8 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 				org.rebecalang.rmc.ERDGSafetyAnalyzer.eliminateDeadVarNonDet(rebecaModel);
 				fileGenerationProperties.setSenderIndepMsgsrvNames(
 					org.rebecalang.rmc.ERDGSafetyAnalyzer.findSenderIndepMsgsrvNames(rebecaModel));
+				fileGenerationProperties.setDeadParamMsgsrvsByClass(
+					org.rebecalang.rmc.ERDGSafetyAnalyzer.findDeadParamMsgsrvsByClass(rebecaModel));
 			}
 			createActors(patches);
 
@@ -210,6 +212,8 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 		context.put("maxMsgIdPlusOne", porResult.maxMsgId + 1);
 		if (porResult.sdiMatrix != null)
 			context.put("sdiMatrix", porResult.sdiMatrix);
+		if (porResult.ampSetOrder != null)
+			context.put("ampSetOrder", porResult.ampSetOrder);
 		context.put("fileGeneratorProperties", fileGeneratorProperties);
 
 		org.rebecalang.rmc.SymmetryAnalyzer.Result symmResult =
