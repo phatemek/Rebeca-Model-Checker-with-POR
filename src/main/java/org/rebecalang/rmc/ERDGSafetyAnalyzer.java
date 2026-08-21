@@ -288,6 +288,7 @@ public class ERDGSafetyAnalyzer {
     /**
      * Returns svi.get(typeName).get(msgId) = set of msgIds that conflict with it
      * within the same reactive class (shared state variable, at least one write).
+     * Implements Definition 3/7: any pair (m_i, m_j), including m_i == m_j.
      */
     private static Map<String, Map<Integer, Set<Integer>>> computeSharedVariableInterference(ModelIndex idx) {
         Map<String, Map<Integer, Set<Integer>>> result = new HashMap<>();
@@ -296,10 +297,8 @@ public class ERDGSafetyAnalyzer {
             String typeName = rcd.getName();
             Set<String> stateVars = collectAllStateVarNames(rcd, idx.typeToRcd);
 
-            // Collect read/write sets and sender-exclusive write sets per msgId
             Map<Integer, Set<String>> writesByMsgId = new HashMap<>();
             Map<Integer, Set<String>> readsByMsgId  = new HashMap<>();
-            Map<Integer, Set<String>> senderExclWrites = new HashMap<>();
             for (ReactiveClassDeclaration ancestor : inheritanceChain(rcd, idx.typeToRcd)) {
                 int base = idx.startMsgId.get(ancestor.getName());
                 List<MsgsrvDeclaration> ms = ancestor.getMsgsrvs();
@@ -310,88 +309,24 @@ public class ERDGSafetyAnalyzer {
                         collectVarAccesses(ms.get(i).getBlock(), stateVars, w, r);
                     writesByMsgId.put(msgId, w);
                     readsByMsgId.put(msgId, r);
-                    senderExclWrites.put(msgId, ms.get(i).getBlock() != null
-                            ? collectSenderExclusiveWrites(ms.get(i).getBlock(), stateVars)
-                            : Collections.emptySet());
                 }
             }
 
-            // Build conflict pairs.  For i==j (self-conflict: same msgsrv invoked by two
-            // different senders), variables written ONLY in sender-identity conditional branches
-            // are partitioned by sender and cannot interfere, so subtract them from the write set.
             Map<Integer, Set<Integer>> conflicts = new HashMap<>();
             List<Integer> msgIds = new ArrayList<>(writesByMsgId.keySet());
             for (int i = 0; i < msgIds.size(); i++) {
                 for (int j = 0; j < msgIds.size(); j++) {
                     int mi = msgIds.get(i), mj = msgIds.get(j);
-                    Set<String> wi = writesByMsgId.get(mi);
-                    Set<String> ri = readsByMsgId.get(mi);
-                    Set<String> wj = writesByMsgId.get(mj);
-                    Set<String> rj = readsByMsgId.get(mj);
-                    if (mi == mj) continue; // same msgsrv: f∘f = f∘f, no interference
-                    if (haveSharedVariableInterference(wi, ri, wj, rj))
+                    if (mi == mj) continue; // same handler invoked twice commutes in the actor model
+                    if (haveSharedVariableInterference(
+                            writesByMsgId.get(mi), readsByMsgId.get(mi),
+                            writesByMsgId.get(mj), readsByMsgId.get(mj)))
                         conflicts.computeIfAbsent(mi, k -> new HashSet<>()).add(mj);
                 }
             }
             result.put(typeName, conflicts);
         }
         return result;
-    }
-
-    /**
-     * Returns variables written ONLY inside sender-identity conditional branches
-     * ({@code if/else-if} with condition {@code sender == X}).  Variables also
-     * written outside such branches are excluded from the result because they
-     * can be written by any sender and therefore ARE genuinely shared.
-     */
-    private static Set<String> collectSenderExclusiveWrites(Statement block, Set<String> stateVars) {
-        Set<String> inSenderBranch = new HashSet<>();
-        Set<String> outsideSenderBranch = new HashSet<>();
-        walkWritesByLocation(block, stateVars, false, inSenderBranch, outsideSenderBranch);
-        Set<String> excl = new HashSet<>(inSenderBranch);
-        excl.removeAll(outsideSenderBranch);
-        return excl;
-    }
-
-    private static void walkWritesByLocation(Statement stmt, Set<String> stateVars,
-            boolean inSenderBranch, Set<String> senderWrites, Set<String> otherWrites) {
-        if (stmt == null) return;
-        if (stmt instanceof BlockStatement) {
-            for (Statement s : ((BlockStatement) stmt).getStatements())
-                walkWritesByLocation(s, stateVars, inSenderBranch, senderWrites, otherWrites);
-        } else if (stmt instanceof BinaryExpression && "=".equals(((BinaryExpression) stmt).getOperator())) {
-            Set<String> w = new HashSet<>();
-            collectWrittenNames(((BinaryExpression) stmt).getLeft(), stateVars, w);
-            if (inSenderBranch) senderWrites.addAll(w);
-            else otherWrites.addAll(w);
-        } else if (stmt instanceof ConditionalStatement) {
-            ConditionalStatement cs = (ConditionalStatement) stmt;
-            boolean isSenderCond = isSenderEqualityCondition(cs.getCondition());
-            // Then-branch is inside a sender-specific branch if this CS is sender-conditional.
-            walkWritesByLocation(cs.getStatement(), stateVars,
-                    inSenderBranch || isSenderCond, senderWrites, otherWrites);
-            // Else-branch inherits the outer context; if the else is itself a ConditionalStatement
-            // with a sender check, the recursion handles it naturally.
-            walkWritesByLocation(cs.getElseStatement(), stateVars,
-                    inSenderBranch, senderWrites, otherWrites);
-        } else if (stmt instanceof WhileStatement) {
-            walkWritesByLocation(((WhileStatement) stmt).getStatement(), stateVars,
-                    inSenderBranch, senderWrites, otherWrites);
-        } else if (stmt instanceof ForStatement) {
-            walkWritesByLocation(((ForStatement) stmt).getStatement(), stateVars,
-                    inSenderBranch, senderWrites, otherWrites);
-        }
-    }
-
-    private static boolean isSenderEqualityCondition(Expression expr) {
-        if (!(expr instanceof BinaryExpression)) return false;
-        BinaryExpression be = (BinaryExpression) expr;
-        if (!"==".equals(be.getOperator())) return false;
-        return isSenderTerm(be.getLeft()) || isSenderTerm(be.getRight());
-    }
-
-    private static boolean isSenderTerm(Expression expr) {
-        return expr instanceof TermPrimary && "sender".equals(((TermPrimary) expr).getName());
     }
 
     private static boolean haveSharedVariableInterference(
