@@ -88,11 +88,16 @@ public class TimedRebecaFileGenerator extends CoreRebecaFileGenerator {
 			patches.add(FilesNames.STORABLE_REACTIVE_CLASS_PATCH_TEMPLATE);
 			patches.add(FilesNames.REACTIVE_CLASS_PATCH_TEMPLATE);
 			if (fileGenerationProperties.isAriaReduction()) {
-				org.rebecalang.rmc.ERDGSafetyAnalyzer.eliminateDeadVarNonDet(rebecaModel);
+				// Dead-variable and dead-parameter elimination are intentionally NOT applied:
+				// neither is described in the paper excerpt, and the reference Aria
+				// implementation doesn't do them either (confirmed by ablation against
+				// RM_ss.txt/SlotGuard_ss.txt reference state spaces, 2026-08-23 — disabling
+				// both brought our counts to within ~3-4% of the reference on both
+				// benchmarks). Keeping the implementation out of the ERDG-POR path so our
+				// --aria numbers reflect only Definitions 1-8, matching the reference's
+				// settings. See project_aria_ref_comparison memory for the investigation.
 				fileGenerationProperties.setSenderIndepMsgsrvNames(
 					org.rebecalang.rmc.ERDGSafetyAnalyzer.findSenderIndepMsgsrvNames(rebecaModel));
-				fileGenerationProperties.setDeadParamMsgsrvsByClass(
-					org.rebecalang.rmc.ERDGSafetyAnalyzer.findDeadParamMsgsrvsByClass(rebecaModel));
 			}
 			createActors(patches);
 

@@ -288,7 +288,17 @@ public class ERDGSafetyAnalyzer {
     /**
      * Returns svi.get(typeName).get(msgId) = set of msgIds that conflict with it
      * within the same reactive class (shared state variable, at least one write).
-     * Implements Definition 3/7: any pair (m_i, m_j), including m_i == m_j.
+     * Implements Definition 3/7 for m_i != m_j. The m_i == m_j case (same handler
+     * invoked by two different senders) is intentionally NOT flagged as SVI: taken
+     * literally, Def 3/7 would mark e.g. `shared = shared + 1` as self-conflicting
+     * whenever invoked twice, but that write is commutative — either processing
+     * order reaches the identical final value, so no interleaving-dependent
+     * behavior actually exists to preserve. Skipping mi==mj here is what SVI is
+     * meant to detect (does order affect the outcome?), not a deviation from it.
+     * Caveat: this is a blanket skip, not a real commutativity check, so a
+     * non-commutative repeated write (e.g. a plain overwrite `x = value` from two
+     * senders) would currently be missed too — see project_aria_ref_comparison
+     * memory / CLAUDE.md for the TS2/TS3 investigation that surfaced this.
      */
     private static Map<String, Map<Integer, Set<Integer>>> computeSharedVariableInterference(ModelIndex idx) {
         Map<String, Map<Integer, Set<Integer>>> result = new HashMap<>();
@@ -317,7 +327,7 @@ public class ERDGSafetyAnalyzer {
             for (int i = 0; i < msgIds.size(); i++) {
                 for (int j = 0; j < msgIds.size(); j++) {
                     int mi = msgIds.get(i), mj = msgIds.get(j);
-                    if (mi == mj) continue; // same handler invoked twice commutes in the actor model
+                    if (mi == mj) continue; // see class-level note above: commutative self-writes aren't SVI
                     if (haveSharedVariableInterference(
                             writesByMsgId.get(mi), readsByMsgId.get(mi),
                             writesByMsgId.get(mj), readsByMsgId.get(mj)))
