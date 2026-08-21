@@ -222,47 +222,65 @@ public class ERDGSafetyAnalyzer {
     // ── causal triggering ─────────────────────────────────────────────────────
 
     /**
-     * Returns the transitive causal-triggering relation.
-     * triggers.get(srcKey) = set of dstKeys that srcKey causally triggers.
+     * Computes the transitive causal-triggering relation per Definition 6 (ERDG traversal).
      *
-     * Direct: srcKey causally triggers dstKey iff srcKey is the SOLE sender of dstKey.
-     * Transitive: src => mid => dst implies src => dst (if all intermediate links
-     * are also sole-sender).
+     * m_i causally triggers m_j (m_i => m_j) iff every send statement targeting m_j
+     * appears within m_i's body or within the body of a message server that is itself
+     * causally triggered by m_i — i.e., ALL senders of m_j lie within m_i's causal
+     * closure ({m_i} union {all keys m_i transitively triggers}).
+     *
+     * Algorithm: for each non-unknown srcKey, grow its "dominated" set starting from
+     * {srcKey} by fixpoint: repeatedly add any dstKey whose complete set of explicit
+     * senders is already in dominated.  This correctly captures transitivity without a
+     * separate closure step, because intermediate keys enter dominated before any key
+     * they alone enable.
+     *
+     * A dstKey with ANY unknown-source sender is excluded from the fixpoint: we cannot
+     * verify that the unknown source lies within any causal chain, so we conservatively
+     * treat it as undominated by anyone.
      */
     private static Map<Integer, Set<Integer>> computeCausalTriggering(SendGraph g) {
-        // Direct sole-sender edges — only explicit (non-unknown) senders count.
-        // Unknown actions are added to every g.senders entry by markUnknown as a
-        // conservative guard for the shared-destination check; they must not
-        // establish spurious causal edges (e.g. making a.ticketIssued appear to
-        // be the sole sender of c*.try just because c*.try has no msgsrv senders).
-        Map<Integer, Set<Integer>> direct = new HashMap<>();
+        // Precompute: explicit sender set per dstKey, excluding any dstKey that has
+        // at least one unknown sender (those can never be causally dominated).
+        Map<Integer, Set<Integer>> explicitSenders = new HashMap<>();
         for (Map.Entry<Integer, Set<Integer>> e : g.senders.entrySet()) {
             int dstKey = e.getKey();
-            Set<Integer> srcSet = e.getValue();
-            // Count only non-unknown senders
-            List<Integer> explicit = new ArrayList<>();
-            for (int s : srcSet)
-                if (!g.unknown.contains(s)) explicit.add(s);
-            if (explicit.size() == 1) {
-                direct.computeIfAbsent(explicit.get(0), k -> new HashSet<>()).add(dstKey);
+            Set<Integer> expl = new HashSet<>();
+            boolean hasUnknown = false;
+            for (int s : e.getValue()) {
+                if (g.unknown.contains(s)) hasUnknown = true;
+                else expl.add(s);
             }
+            if (!hasUnknown && !expl.isEmpty())
+                explicitSenders.put(dstKey, expl);
         }
 
-        // Transitive closure (BFS per source)
-        Map<Integer, Set<Integer>> closure = new HashMap<>();
-        for (int srcKey : direct.keySet()) {
-            Set<Integer> reachable = new HashSet<>();
-            Queue<Integer> queue = new LinkedList<>(direct.get(srcKey));
-            while (!queue.isEmpty()) {
-                int cur = queue.poll();
-                if (reachable.add(cur)) {
-                    Set<Integer> next = direct.get(cur);
-                    if (next != null) queue.addAll(next);
+        // For each non-unknown srcKey, compute causal closure by fixpoint.
+        Map<Integer, Set<Integer>> triggers = new HashMap<>();
+        for (int srcKey : g.targets.keySet()) {
+            if (g.unknown.contains(srcKey)) continue;
+
+            Set<Integer> dominated = new HashSet<>();
+            dominated.add(srcKey);
+
+            boolean changed = true;
+            while (changed) {
+                changed = false;
+                for (Map.Entry<Integer, Set<Integer>> e : explicitSenders.entrySet()) {
+                    int dstKey = e.getKey();
+                    if (dominated.contains(dstKey)) continue;
+                    if (dominated.containsAll(e.getValue())) {
+                        dominated.add(dstKey);
+                        changed = true;
+                    }
                 }
             }
-            closure.put(srcKey, reachable);
+
+            dominated.remove(srcKey);
+            if (!dominated.isEmpty())
+                triggers.put(srcKey, dominated);
         }
-        return closure;
+        return triggers;
     }
 
     // ── shared variable interference ──────────────────────────────────────────
