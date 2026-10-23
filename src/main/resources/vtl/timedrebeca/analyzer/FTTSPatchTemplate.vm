@@ -131,18 +131,6 @@ void TimedModelChecker::doTimedModelChecking(string userSelectedPropertyName, st
         // POR: try to execute only one safe enabled rebec (ample set = {r}).
         // Workers (few incoming senders) are tried before hubs to avoid hub-cycle starvation.
         bool reductionApplied = false;
-        // Refined proviso: only fall back when revisiting a closed+reduced state AND
-        // some currently-enabled action is unsafe (would be starved by the ample set).
-        // For all-safe models, no proviso firing is needed — commuting actions cover
-        // all paths regardless of exploration order.
-        bool _anyUnsafe = false;
-        for (int _j = 0; _j < REBEC_COUNT; _j++) {
-            if (!rebecs[_j]->messageQueue[0]) continue;
-            if (rebecs[_j]->getPriority() != highestPriority) continue;
-            TIME_TYPE _ejt = max(rebecs[_j]->getNow(), rebecs[_j]->executionTime[0]);
-            if (_ejt > currentTime) continue;
-            if (!areActiveActionsSafe(NULL, _j, 0)) { _anyUnsafe = true; break; }
-        }
 #if ($ampSetOrder)
         static const int _por_order[] = {#foreach($oi in $ampSetOrder)${oi}#if($foreach.hasNext), #end#end};
         for (int _ri = 0; _ri < REBEC_COUNT && !reductionApplied; _ri++) {
@@ -173,13 +161,13 @@ void TimedModelChecker::doTimedModelChecking(string userSelectedPropertyName, st
                             out << "</state>" << endl;
                         #endif
                         currentTime = current.currentTime;
-                        // Refined BFS proviso: fall back only when the revisited state
-                        // was closed with reduction AND an unsafe action is currently
-                        // enabled. When all actions are safe (commuting), no fall-back
-                        // is needed — successor states will cover the ignored actions.
-                        if (!(_porResult & NEW_STATE) && _anyUnsafe &&
-                                _porResultState->openCount == 0 &&
-                                _porResultState->usedReducedSet)
+                        // Open-set proviso (Bosnacki, Leue & Lluch Lafuente, STTT 2009;
+                        // generalizes the SPIN BFS cycle proviso): the ample set is valid
+                        // only if at least one of its resulting successors is new or still
+                        // in the Open set (visited, not yet expanded). If every successor
+                        // is already Closed (openCount == 0), the ample set fails and the
+                        // state must be fully expanded instead.
+                        if (!(_porResult & NEW_STATE) && _porResultState->openCount == 0)
                             provisoSatisfied = false;
                     } while (nonDetTrans > 0);
                 }

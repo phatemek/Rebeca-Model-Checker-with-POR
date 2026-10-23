@@ -288,17 +288,11 @@ public class ERDGSafetyAnalyzer {
     /**
      * Returns svi.get(typeName).get(msgId) = set of msgIds that conflict with it
      * within the same reactive class (shared state variable, at least one write).
-     * Implements Definition 3/7 for m_i != m_j. The m_i == m_j case (same handler
-     * invoked by two different senders) is intentionally NOT flagged as SVI: taken
-     * literally, Def 3/7 would mark e.g. `shared = shared + 1` as self-conflicting
-     * whenever invoked twice, but that write is commutative — either processing
-     * order reaches the identical final value, so no interleaving-dependent
-     * behavior actually exists to preserve. Skipping mi==mj here is what SVI is
-     * meant to detect (does order affect the outcome?), not a deviation from it.
-     * Caveat: this is a blanket skip, not a real commutativity check, so a
-     * non-commutative repeated write (e.g. a plain overwrite `x = value` from two
-     * senders) would currently be missed too — see project_aria_ref_comparison
-     * memory / CLAUDE.md for the TS2/TS3 investigation that surfaced this.
+     * Implements Definition 3/7 literally: any pair (m_i, m_j), including m_i == m_j.
+     * A prior version skipped m_i == m_j on a commutativity argument; removed per
+     * cross-benchmark evidence (TS2/TS3/GradientSync/ImageProcessor) that the
+     * reference Aria implementation does not have this exemption — see
+     * project_aria_ref_comparison memory.
      */
     private static Map<String, Map<Integer, Set<Integer>>> computeSharedVariableInterference(ModelIndex idx) {
         Map<String, Map<Integer, Set<Integer>>> result = new HashMap<>();
@@ -327,7 +321,6 @@ public class ERDGSafetyAnalyzer {
             for (int i = 0; i < msgIds.size(); i++) {
                 for (int j = 0; j < msgIds.size(); j++) {
                     int mi = msgIds.get(i), mj = msgIds.get(j);
-                    if (mi == mj) continue; // see class-level note above: commutative self-writes aren't SVI
                     if (haveSharedVariableInterference(
                             writesByMsgId.get(mi), readsByMsgId.get(mi),
                             writesByMsgId.get(mj), readsByMsgId.get(mj)))
@@ -405,14 +398,9 @@ public class ERDGSafetyAnalyzer {
         return false;
     }
 
-    /** True if the two msgsrvs (by id) at the same reactive class have SVI. */
+    /** True if the two msgsrvs (by id) at the same reactive class have SVI (Def 3/7, any pair). */
     private static boolean haveSVIAtDst(int msgI, int msgJ,
             Map<Integer, Set<Integer>> sviForDst) {
-        // Two invocations of the same msgsrv by different senders are NOT generally
-        // order-independent when the handler writes state variables (e.g. rm.update
-        // with different deadline_miss values produces different orderings). The
-        // self-conflict (msgI==msgJ) case is already computed in
-        // computeSharedVariableInterference via the i==j loop.
         Set<Integer> conflicts = sviForDst.get(msgI);
         return conflicts != null && conflicts.contains(msgJ);
     }
